@@ -1,14 +1,14 @@
 //! The JSON rendering of a folded review, for programmatic consumers.
 
 use serde::Serialize;
-use wiff_core::record::FileSummary;
+use wiff_core::record::{CommitSummary, FileSummary};
 use wiff_core::review::{ActorVerdict, CommentState, DescriptionState, ReviewState};
 
 use super::{latest_files, live_comments};
 
 /// The version of the JSON shape emitted by `wiff render --format json`,
 /// incremented whenever that shape changes in a way a consumer must notice.
-const JSON_SCHEMA_VERSION: u32 = 6;
+const JSON_SCHEMA_VERSION: u32 = 7;
 
 /// Render `state` as a versioned JSON document.
 pub(super) fn render(state: &ReviewState) -> anyhow::Result<String> {
@@ -22,6 +22,10 @@ pub(super) fn render(state: &ReviewState) -> anyhow::Result<String> {
             source: state.session.source.describe(),
         },
         files: latest_files(state),
+        commits: state
+            .latest_version()
+            .map(|version| version.commits.as_slice())
+            .unwrap_or_default(),
         description: state.description.as_ref(),
         comments: live_comments(state),
         verdicts: &state.verdicts,
@@ -35,6 +39,10 @@ struct JsonEnvelope<'a> {
     schema_version: u32,
     session: JsonSession<'a>,
     files: &'a [FileSummary],
+    /// The commits the latest version spans, omitted for a source with no
+    /// history behind it.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    commits: &'a [CommitSummary],
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<&'a DescriptionState>,
     comments: Vec<&'a CommentState>,
@@ -65,13 +73,13 @@ mod tests {
         let out = render(&state()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         let expected = json!({
-            "schema_version": 6,
+            "schema_version": 7,
             "session": {
                 "id": "000000000",
                 "project": "demo",
                 "repo_root": "/repos/demo",
                 "cwd": "/repos/demo",
-                "source": "git working copy"
+                "source": "git revision"
             },
             "files": [
                 {
@@ -79,6 +87,20 @@ mod tests {
                     "new_path": "main.rs",
                     "status": "modified",
                     "hunk_count": 1
+                }
+            ],
+            "commits": [
+                {
+                    "revision": "c0ffee1111111111111111111111111111111111",
+                    "short": "c0ffee1",
+                    "author": "wez",
+                    "message": "Split the lexer out\n\nIt had grown its own grammar."
+                },
+                {
+                    "revision": "decade2222222222222222222222222222222222",
+                    "short": "decade2",
+                    "author": "dev",
+                    "message": "Cover the lexer with tests"
                 }
             ],
             "description": {

@@ -109,7 +109,8 @@ pub fn open(
         comments,
         state.description.clone(),
         highlight,
-    );
+    )
+    .with_commits(version.commits.clone());
     let mut app = App::reviewing(review, 0, &theme)
         .with_exit_default(exit_default(config.on_exit))
         .with_add_files(matches!(state.session.source, SourceKind::Explore))

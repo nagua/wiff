@@ -20,7 +20,7 @@ use ratatui::text::{Line, Span};
 use serde::Deserialize;
 use ulid::Ulid;
 use wiff_core::LineOrigin;
-use wiff_core::record::{Author, CommentTarget, Disposition};
+use wiff_core::record::{Author, CommentTarget, CommitSummary, Disposition};
 use wiff_core::review::{CommentState, threads};
 use wiff_diff::{
     Diff, DiffLine, FileDiff, FileStatus, GeneratedMatchers, GeneratedReason, HighlightError,
@@ -150,6 +150,10 @@ pub(crate) fn column_bounds(width: usize, side: Side) -> (usize, usize) {
 /// The file index for rows not tied to a file: the review summary and its
 /// comments, which resolve to no path in the status line.
 const NO_FILE: usize = usize::MAX;
+
+/// The indent set under a commit's subject line, so its author and message body
+/// read as belonging to the commit above them.
+const COMMIT_INDENT: &str = "  ";
 
 /// The context lines kept on each side of a change when nothing overrides it.
 pub const DEFAULT_DISPLAY_CONTEXT: usize = 3;
@@ -384,8 +388,9 @@ enum FileHighlight<'a> {
     OnDemand,
 }
 
-/// A run of rows that can be collapsed behind a single marker line, either an
-/// unchanged run within a hunk or a whole generated file's body.
+/// A run of rows that can be collapsed behind a single marker line: an
+/// unchanged run within a hunk, a whole generated file's body, or a commit
+/// message folded to its subject.
 pub struct Fold {
     /// The first hidden row index into [`Document::rows`].
     pub start: usize,
@@ -398,9 +403,12 @@ pub struct Fold {
     /// Whether the fold starts collapsed. An unchanged run does; a generated
     /// file does too, unless it has comments that keep it open.
     pub collapsed_default: bool,
-    /// Whether the fold hides a whole generated file rather than an unchanged
-    /// run.
-    pub whole_file: bool,
+    /// Whether the fold hides a self-contained block — a generated file's body,
+    /// or a commit message — rather than a run of unchanged context inside a
+    /// hunk. A block has no adjacent hunk to keep in view, so it opens at its
+    /// head, and a search reaches into it and reveals it rather than treating
+    /// its rows as folded-away context.
+    pub block: bool,
 }
 
 /// What one rendered line corresponds to in the diff.
@@ -432,6 +440,12 @@ pub enum RowKind {
     },
     /// The review summary row at the top of the document.
     ReviewSummary,
+    /// The subject line of a commit the reviewed version spans, standing at the
+    /// head of its folded message.
+    CommitHeader,
+    /// One line of a commit's message or its author, hidden when the commit is
+    /// folded to its subject.
+    CommitBody,
     /// A comment box's top edge, whose title names the author, status, and how
     /// to edit.
     CommentHeader {
@@ -734,6 +748,7 @@ impl DiffView {
                 origins: &CommentOrigins::Literal,
                 description: None,
                 describe_hint: false,
+                commits: &[],
             },
             false,
             None,
@@ -805,6 +820,7 @@ impl DiffView {
                 origins: &CommentOrigins::Literal,
                 description: None,
                 describe_hint: false,
+                commits: &[],
             },
             true,
             None,
@@ -831,6 +847,7 @@ impl DiffView {
                 origins: &CommentOrigins::Literal,
                 description: None,
                 describe_hint: false,
+                commits: &[],
             },
             true,
             Some(highlights),
@@ -869,6 +886,7 @@ impl DiffView {
             origins,
             description,
             describe_hint,
+            commits,
         } = inputs;
         let mut doc = Document {
             lines: Vec::new(),
@@ -924,6 +942,7 @@ impl DiffView {
                     },
                 );
             }
+            self.push_commits(&mut doc, commits);
         }
         for (index, file) in diff.files.iter().enumerate() {
             let highlight = match highlights {
@@ -1093,7 +1112,7 @@ impl DiffView {
                     marker: self.fold_marker(run.end - run.start, scope, layout.show_line_numbers),
                     fill: None,
                     collapsed_default: true,
-                    whole_file: false,
+                    block: false,
                 });
             }
         }
@@ -1133,7 +1152,7 @@ impl DiffView {
             ),
             fill: None,
             collapsed_default: placement.lines.is_empty(),
-            whole_file: true,
+            block: true,
         });
     }
 
@@ -1600,6 +1619,78 @@ impl DiffView {
             ));
         }
         Line::from(spans)
+    }
+
+    /// Push each commit the reviewed version spans, oldest first, as a block
+    /// folded to its subject line. What a change's author said about it is
+    /// context for the review, so it leads the document, above the diff it
+    /// explains. Every commit starts collapsed so a long history does not bury
+    /// the diff, and expands with the same key as any other fold.
+    ///
+    /// These rows are shown, never edited: a commit message belongs to the scm,
+    /// and the review has its own description for what the reviewer wants to
+    /// say about the change.
+    fn push_commits(&self, doc: &mut Document, commits: &[CommitSummary]) {
+        for commit in commits {
+            let start = doc.rows.len();
+            let header = self.commit_header_line(commit);
+            doc.push(
+                NO_FILE,
+                RowKind::CommitHeader,
+                None,
+                format!("{} {}", commit.short, commit.subject()),
+                header.clone(),
+            );
+            doc.push(
+                NO_FILE,
+                RowKind::CommitBody,
+                None,
+                commit.author.clone(),
+                Line::from(Span::styled(
+                    format!("{COMMIT_INDENT}{}", commit.author),
+                    Style::default().fg(color(self.theme.comment_author_fg)),
+                )),
+            );
+            // The subject already stands on the header row, so the body follows
+            // it from the second line on, verbatim, blank lines and all.
+            for line in commit.message.lines().skip(1) {
+                doc.push(
+                    NO_FILE,
+                    RowKind::CommitBody,
+                    None,
+                    line.to_string(),
+                    Line::from(Span::styled(
+                        format!("{COMMIT_INDENT}{line}"),
+                        Style::default().fg(color(self.theme.comment_fg)),
+                    )),
+                );
+            }
+            doc.folds.push(Fold {
+                start,
+                end: doc.rows.len(),
+                marker: header,
+                fill: None,
+                collapsed_default: true,
+                block: true,
+            });
+        }
+    }
+
+    /// The line standing at the head of a commit: its abbreviated id, then the
+    /// subject line of its message.
+    fn commit_header_line(&self, commit: &CommitSummary) -> Line<'static> {
+        Line::from(vec![
+            Span::styled(
+                format!("{} ", commit.short),
+                Style::default().fg(color(self.theme.hunk_header_fg)),
+            ),
+            Span::styled(
+                commit.subject().to_string(),
+                Style::default()
+                    .fg(color(self.theme.file_header_fg))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
     }
 
     /// Push a root comment box and the reply boxes threaded beneath it, in
@@ -2460,6 +2551,9 @@ pub(crate) struct ReviewInputs<'a> {
     pub(crate) description: Option<DescriptionBox<'a>>,
     /// Whether the review has no description yet.
     pub(crate) describe_hint: bool,
+    /// The commits the reviewed version spans, oldest first, shown at the head
+    /// of the document. Empty when the source has no history behind it.
+    pub(crate) commits: &'a [CommitSummary],
 }
 
 /// The review description prepared for rendering as its leading box, reusing a
@@ -2771,13 +2865,17 @@ mod tests {
     use time::OffsetDateTime;
     use ulid::Ulid;
     use wiff_core::record::{
-        Author, AuthorKind, CommentTarget, Confidence, Disposition, Seq, VersionNumber,
+        Author, AuthorKind, CommentTarget, CommitSummary, Confidence, Disposition, RevisionId, Seq,
+        VersionNumber,
     };
     use wiff_core::review::CommentState;
     use wiff_diff::{Diff, FileStatus, LineKind, Side};
 
     use super::testutil::{dump, file, ln, theme};
-    use super::{BadgeStyle, BoxId, CommentRegion, DiffView, ViewLayout, badges};
+    use super::{
+        BadgeStyle, BoxId, CommentOrigins, CommentRegion, DiffView, ReviewInputs, ViewLayout,
+        badges,
+    };
 
     /// A comment with the given identity, author, target, and body; not resolved
     /// and exactly anchored unless the test overrides those fields.
@@ -3217,8 +3315,8 @@ mod tests {
         let mut out = String::new();
         for fold in folds {
             out.push_str(&format!(
-                "{}..{} whole_file={} collapsed_default={}\n",
-                fold.start, fold.end, fold.whole_file, fold.collapsed_default
+                "{}..{} block={} collapsed_default={}\n",
+                fold.start, fold.end, fold.block, fold.collapsed_default
             ));
         }
         out
@@ -3246,7 +3344,7 @@ mod tests {
         );
         wince::snapshot_str!(
             folds_repr(&doc.folds),
-            "1..4 whole_file=true collapsed_default=true\n"
+            "1..4 block=true collapsed_default=true\n"
         );
         wince::snapshot_str!(
             dump(
@@ -3281,7 +3379,7 @@ mod tests {
         );
         wince::snapshot_str!(
             folds_repr(&doc.folds),
-            "1..5 whole_file=true collapsed_default=true\n"
+            "1..5 block=true collapsed_default=true\n"
         );
         wince::snapshot_str!(
             dump(
@@ -3316,7 +3414,7 @@ mod tests {
         );
         wince::snapshot_str!(
             folds_repr(&doc.folds),
-            "1..4 whole_file=true collapsed_default=true\n"
+            "1..4 block=true collapsed_default=true\n"
         );
     }
 
@@ -3345,7 +3443,7 @@ mod tests {
         );
         wince::snapshot_str!(
             folds_repr(&doc.folds),
-            "2..7 whole_file=true collapsed_default=false\n"
+            "2..7 block=true collapsed_default=false\n"
         );
     }
 
@@ -3376,7 +3474,7 @@ mod tests {
         );
         wince::snapshot_str!(
             folds_repr(&doc.folds),
-            "5..7 whole_file=true collapsed_default=true\n"
+            "5..7 block=true collapsed_default=true\n"
         );
     }
 
@@ -3706,6 +3804,104 @@ mod tests {
             "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
             "<#9ea1a9|#414a4a|->        1 + <#cbb0c6|#414a4a|->let<#c0c5ce|#414a4a|-> y <#c0c5ce|#414a4a|->=<#c0c5ce|#414a4a|-> <#deab9b|#414a4a|->2<#c0c5ce|#414a4a|->;\n",
         );
+    }
+
+    #[test]
+    fn a_commit_leads_the_document_folded_to_its_subject_line() {
+        // The commits a version spans lead the review, each folded to one line so
+        // a long history does not bury the diff. Expanding one is an ordinary
+        // fold, and the rows it reveals are the author and the message body: read
+        // only, since the message belongs to git rather than to the review.
+        let diff = Diff {
+            files: vec![file(
+                "src/lib.rs",
+                FileStatus::Modified,
+                &[(LineKind::Added, "let y = 2;", 1)],
+            )],
+        };
+        let commits = vec![
+            CommitSummary {
+                revision: RevisionId("1111111111111111111111111111111111111111".to_string()),
+                short: "1111111".to_string(),
+                author: "wez".to_string(),
+                message: "add beta\n\nThe body explains why,\nover two lines.".to_string(),
+            },
+            CommitSummary {
+                revision: RevisionId("2222222222222222222222222222222222222222".to_string()),
+                short: "2222222".to_string(),
+                author: "rini".to_string(),
+                message: "add gamma".to_string(),
+            },
+        ];
+        let doc = DiffView::new(theme()).unwrap().build(
+            &diff,
+            ReviewInputs {
+                comments: &[],
+                pending: &[],
+                origins: &CommentOrigins::Literal,
+                description: None,
+                describe_hint: true,
+                commits: &commits,
+            },
+            true,
+            None,
+            ViewLayout::default(),
+        );
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            dump(&doc.lines),
+            "<#ebcb8b|#4f5b66|b>Review<#adb0b5|#4f5b66|-> [press c here to draft the review comment]<#adb0b5|#4f5b66|-> [press e to write the description]\n",
+            "<#96b5b4|-|->1111111 <#c0c5ce|-|b>add beta\n",
+            "<#8fa1b3|-|->  wez\n",
+            "<#c0c5ce|-|->  \n",
+            "<#c0c5ce|-|->  The body explains why,\n",
+            "<#c0c5ce|-|->  over two lines.\n",
+            "<#96b5b4|-|->2222222 <#c0c5ce|-|b>add gamma\n",
+            "<#8fa1b3|-|->  rini\n",
+            "<#c0c5ce|-|b>modified  src/lib.rs\n",
+            "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
+            "<#9ea1a9|#414a4a|->        1 + <#cbb0c6|#414a4a|->let<#c0c5ce|#414a4a|-> y <#c0c5ce|#414a4a|->=<#c0c5ce|#414a4a|-> <#deab9b|#414a4a|->2<#c0c5ce|#414a4a|->;\n",
+        );
+        // Each commit is one block, covering its own subject row so that
+        // collapsing it leaves exactly the marker line behind.
+        wince::snapshot_str!(
+            folds_repr(&doc.folds),
+            "1..6 block=true collapsed_default=true\n",
+            "6..8 block=true collapsed_default=true\n",
+        );
+        let markers: Vec<Line<'static>> = doc.folds.iter().map(|f| f.marker.clone()).collect();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            dump(&markers),
+            "<#96b5b4|-|->1111111 <#c0c5ce|-|b>add beta\n",
+            "<#96b5b4|-|->2222222 <#c0c5ce|-|b>add gamma\n",
+        );
+    }
+
+    #[test]
+    fn a_source_with_no_history_shows_no_commit_rows() {
+        // A piped or explore diff has no commits behind it, so the document is
+        // exactly as it was before commits were shown at all.
+        let diff = Diff {
+            files: vec![file(
+                "src/lib.rs",
+                FileStatus::Modified,
+                &[(LineKind::Added, "let y = 2;", 1)],
+            )],
+        };
+        let doc =
+            DiffView::new(theme())
+                .unwrap()
+                .render_review(&diff, &[], &[], ViewLayout::default());
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            dump(&doc.lines),
+            "<#ebcb8b|#4f5b66|b>Review<#adb0b5|#4f5b66|-> [press c here to draft the review comment]\n",
+            "<#c0c5ce|-|b>modified  src/lib.rs\n",
+            "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
+            "<#9ea1a9|#414a4a|->        1 + <#cbb0c6|#414a4a|->let<#c0c5ce|#414a4a|-> y <#c0c5ce|#414a4a|->=<#c0c5ce|#414a4a|-> <#deab9b|#414a4a|->2<#c0c5ce|#414a4a|->;\n",
+        );
+        wince::assert_eq!(folds_repr(&doc.folds), String::new());
     }
 
     #[test]

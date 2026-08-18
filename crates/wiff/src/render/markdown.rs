@@ -51,6 +51,30 @@ pub(super) fn render(state: &ReviewState) -> String {
         }
     }
 
+    if let Some(version) = state.latest_version()
+        && !version.commits.is_empty()
+    {
+        // The commits the version spans, as their authors wrote them. Shown so
+        // an agent reading the review gets the same context the TUI shows, and
+        // read-only for the same reason: the message belongs to the scm.
+        out.push_str("\n## Commits\n\n");
+        for commit in &version.commits {
+            out.push_str(&format!(
+                "- {} {} ({})\n",
+                commit.short,
+                commit.subject(),
+                commit.author,
+            ));
+            for line in commit.message.lines().skip(1) {
+                if line.trim().is_empty() {
+                    out.push('\n');
+                } else {
+                    out.push_str(&format!("  {line}\n"));
+                }
+            }
+        }
+    }
+
     if !state.verdicts.is_empty() {
         out.push_str("\n## Verdicts\n\n");
         for verdict in &state.verdicts {
@@ -343,7 +367,7 @@ mod tests {
             "# Review 000000000\n",
             "\n",
             "- project: demo\n",
-            "- source: git working copy\n",
+            "- source: git revision\n",
             "- version: v0 (1 file)\n",
             "\n",
             "## Description\n",
@@ -351,6 +375,13 @@ mod tests {
             "**Tidy the parser**\n",
             "\n",
             "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Commits\n",
+            "\n",
+            "- c0ffee1 Split the lexer out (wez)\n",
+            "\n",
+            "  It had grown its own grammar.\n",
+            "- decade2 Cover the lexer with tests (dev)\n",
             "\n",
             "## Verdicts\n",
             "\n",
@@ -398,7 +429,7 @@ mod tests {
             "# Review 000000000\n",
             "\n",
             "- project: demo\n",
-            "- source: git working copy\n",
+            "- source: git revision\n",
             "- version: v0 (1 file)\n",
             "\n",
             "## Description\n",
@@ -406,6 +437,13 @@ mod tests {
             "**Tidy the parser**\n",
             "\n",
             "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Commits\n",
+            "\n",
+            "- c0ffee1 Split the lexer out (wez)\n",
+            "\n",
+            "  It had grown its own grammar.\n",
+            "- decade2 Cover the lexer with tests (dev)\n",
             "\n",
             "## Verdicts\n",
             "\n",

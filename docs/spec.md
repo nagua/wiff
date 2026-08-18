@@ -329,12 +329,14 @@ through the append + lock path.
   resolved/outdated state (naming who resolved it), any verdict the comment
   holds, the body, and a fenced code block of the surrounding context. When
   the review has a description, markdown prints it under a `## Description`
-  heading ahead of the comments, and each actor's current verdict under a
+  heading ahead of the comments, each commit the version spans under a
+  `## Commits` heading (subject line, short revision and author, with the
+  message body indented beneath), and each actor's current verdict under a
   `## Verdicts` heading. JSON is the folded current state (not the raw event
   log) under a versioned schema
-  (`{ schema_version, session, files, description, comments, verdicts }`, where
-  `description` and `verdicts` are present only when set); the raw log remains
-  available by reading the JSONL directly.
+  (`{ schema_version, session, files, commits, description, comments, verdicts }`,
+  where `commits`, `description` and `verdicts` are present only when set); the
+  raw log remains available by reading the JSONL directly.
 - `wiff comment add` lets an agent contribute comments, setting its author name
   and `--author-kind agent`.
 - `wiff skill-path` writes the bundled agent skill into the data directory and
@@ -507,6 +509,15 @@ Anchoring by target:
 - **Review**: a review summary row is always present at the top of the document,
   even with no review comment yet, so it is a stable target for a review-level
   comment and the destination of the top jump. Review comments render there.
+
+When the version was captured from committed history, the commits it spans
+render as rows at the head of the document, oldest first, below the review
+summary, description and review threads and above the first file. Each commit
+is a fold whose marker is its subject line, collapsed by default and expanded
+with the usual fold key (`enter`) to show the author and the rest of the
+message. A commit message is a fact about the source rather than a review
+record: it is shown, never edited, and carries no comment target of its own. A
+working-copy, index or forge capture spans no commits, so no such rows appear.
 
 Several comments on one line stack in creation order. Each comment is
 independently collapsible. A collapsed comment occupies a single line showing a

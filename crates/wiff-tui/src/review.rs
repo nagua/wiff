@@ -15,7 +15,7 @@ use ulid::Ulid;
 use wiff_core::LineOrigin;
 use wiff_core::draft::{DraftBuffer, EffectiveComment, draft_create};
 use wiff_core::record::{
-    Author, CommentTarget, Description, Disposition, RecordBody, Seq, VersionNumber,
+    Author, CommentTarget, CommitSummary, Description, Disposition, RecordBody, Seq, VersionNumber,
 };
 use wiff_core::review::{CommentState, DescriptionState};
 use wiff_diff::{Diff, LiveHighlighter, Side};
@@ -123,6 +123,9 @@ pub struct Review {
     /// The active comparison against an earlier version, or `None` when the
     /// review shows the latest version's own diff against its baseline.
     comparing: Option<Comparing>,
+    /// The commits the reviewed version spans, oldest first, shown folded at the
+    /// head of the document. Empty when the source has no history behind it.
+    commits: Vec<CommitSummary>,
 }
 
 impl Review {
@@ -201,9 +204,21 @@ impl Review {
             committed_description: description,
             drafts: DraftBuffer::new(),
             comparing: None,
+            commits: Vec::new(),
         };
         review.rehighlight();
         review
+    }
+
+    /// Show `commits` folded at the head of the document, oldest first: the
+    /// commits the reviewed version spans, as the source captured them.
+    ///
+    /// A builder step rather than a constructor argument because a review over a
+    /// piped or explore diff has no history behind it, and every existing caller
+    /// would otherwise have to say so.
+    pub fn with_commits(mut self, commits: Vec<CommitSummary>) -> Self {
+        self.commits = commits;
+        self
     }
 
     /// Recompute the highlights for the current diff the way this review is
@@ -301,6 +316,7 @@ impl Review {
             pending: &pending,
             origins: &origins,
             describe_hint: description.is_none(),
+            commits: &self.commits,
             description: description
                 .as_ref()
                 .map(|(comment, pending)| DescriptionBox {

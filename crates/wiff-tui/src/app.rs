@@ -3081,11 +3081,11 @@ impl App {
     }
 
     /// Whether `row` is hidden from search: inside a collapsed unchanged run,
-    /// whose contents stay folded. A collapsed generated file does not hide its
-    /// rows this way, since a match there reveals the file.
+    /// whose contents stay folded. A collapsed block does not hide its rows this
+    /// way, since a match there reveals the block.
     fn row_hidden_from_search(&self, row: usize) -> bool {
         self.fold_containing(row)
-            .is_some_and(|fold| self.collapsed[fold] && !self.document.folds[fold].whole_file)
+            .is_some_and(|fold| self.collapsed[fold] && !self.document.folds[fold].block)
     }
 
     /// The first document row matching `pattern` scanning `direction` from row
@@ -3122,8 +3122,8 @@ impl App {
     }
 
     /// Move the cursor onto document `row`, first revealing it when the match
-    /// sits in a collapsed comment body or a collapsed generated file, so the
-    /// matched line is shown.
+    /// sits in a collapsed comment body or a collapsed block, so the matched
+    /// line is shown.
     fn reveal_and_focus(&mut self, row: usize) {
         let mut revealed = false;
         if let RowKind::CommentBody { id } = self.document.rows[row].kind
@@ -3134,7 +3134,7 @@ impl App {
         }
         if let Some(fold) = self.fold_containing(row)
             && self.collapsed[fold]
-            && self.document.folds[fold].whole_file
+            && self.document.folds[fold].block
         {
             self.collapsed[fold] = false;
             revealed = true;
@@ -3668,11 +3668,11 @@ impl App {
     /// marker at the cursor. An unchanged-context run sits between two changed
     /// hunks; when more of the viewport lies below the marker than above and the
     /// run is too tall to fit on screen below it, the cursor moves to the run's
-    /// tail to keep the change below in view, otherwise to its head. A
-    /// whole-file fold has no adjacent hunk, so it always opens at its head.
+    /// tail to keep the change below in view, otherwise to its head. A block
+    /// fold has no adjacent hunk, so it always opens at its head.
     fn fold_landing_row(&self, fold: usize) -> usize {
         let run = &self.document.folds[fold];
-        if self.height == 0 || run.whole_file {
+        if self.height == 0 || run.block {
             return run.start;
         }
         let above = self.cursor.saturating_sub(self.top);
@@ -4304,7 +4304,8 @@ mod tests {
     use ulid::Ulid;
     use wiff_core::record::{
         Author, AuthorKind, CommentEvent, CommentEventKind, CommentNumber, CommentTarget,
-        Confidence, Description, DescriptionRecord, Disposition, RecordBody, Seq, VersionNumber,
+        CommitSummary, Confidence, Description, DescriptionRecord, Disposition, RecordBody,
+        RevisionId, Seq, VersionNumber,
     };
     use wiff_core::review::{CommentState, DescriptionState};
     use wiff_diff::{Diff, FileStatus, LineKind, Side};
@@ -6020,6 +6021,95 @@ mod tests {
             "<#7d828c|-|->  11   11   <#c0c5ce|-|->ctx10\n",
             "<#7d828c|-|->  12   12   <#c0c5ce|-|->ctx11\n",
             "<#767b84|-|->          ▸ [5 unchanged lines]  ctx16\n",
+        );
+    }
+
+    /// A review document whose version spans one commit with a message body,
+    /// over a one-line diff.
+    fn commit_document() -> crate::render::Document {
+        let diff = Diff {
+            files: vec![file(
+                "notes.txt",
+                FileStatus::Modified,
+                &[(LineKind::Added, "beta", 1)],
+            )],
+        };
+        let commits = vec![CommitSummary {
+            revision: RevisionId("1111111111111111111111111111111111111111".to_string()),
+            short: "1111111".to_string(),
+            author: "wez".to_string(),
+            message: "add beta\n\nThe body explains why.".to_string(),
+        }];
+        let highlights: Vec<Option<crate::render::FileHighlights>> =
+            diff.files.iter().map(|_| None).collect();
+        DiffView::new(theme()).unwrap().render_review_origins(
+            &diff,
+            crate::render::ReviewInputs {
+                comments: &[],
+                pending: &[],
+                origins: &crate::render::CommentOrigins::Literal,
+                description: None,
+                describe_hint: false,
+                commits: &commits,
+            },
+            &highlights,
+            ViewLayout::default(),
+        )
+    }
+
+    #[test]
+    fn a_commit_opens_folded_to_its_subject_and_toggles_open_and_shut() {
+        // Collapsed by default, the commit takes a single row below the review
+        // summary: its abbreviated id and subject, with the diff still near the
+        // top of the screen.
+        let (_, _, collapsed) = drive(commit_document(), 8, &[]);
+        #[rustfmt::skip]
+        wince::snapshot_display!(
+            collapsed,
+            "<#fcf7ee|#65737e|b>Review<#f7f7f8|#65737e|-> [press c here to draft the review comment]\n",
+            "<#96b5b4|-|->1111111 <#c0c5ce|-|b>add beta\n",
+            "<#c0c5ce|-|b>modified  notes.txt\n",
+            "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
+            "<#9ea1a9|#414a4a|->        1 + <#c0c5ce|#414a4a|->beta<-|#414a4a|->                        \n",
+        );
+
+        // Enter on that row expands the message in place: the author, then the
+        // body below the subject it belongs to.
+        let (cursor, _, expanded) = drive(
+            commit_document(),
+            8,
+            &[Action::LineDown, Action::ToggleFold],
+        );
+        wince::assert_eq!(cursor, 1);
+        #[rustfmt::skip]
+        wince::snapshot_display!(
+            expanded,
+            "<#ebcb8b|#4f5b66|b>Review<#adb0b5|#4f5b66|-> [press c here to draft the review comment]\n",
+            "<#f5f8f8|#65737e|->1111111 <#f6f6f8|#65737e|b>add beta<-|#65737e|->                        \n",
+            "<#8fa1b3|-|->  wez\n",
+            "<#c0c5ce|-|->  \n",
+            "<#c0c5ce|-|->  The body explains why.\n",
+            "<#c0c5ce|-|b>modified  notes.txt\n",
+            "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
+            "<#9ea1a9|#414a4a|->        1 + <#c0c5ce|#414a4a|->beta<-|#414a4a|->                        \n",
+        );
+
+        // Pressing it again from inside folds the commit back to its subject,
+        // leaving the cursor on the marker it collapsed to.
+        let (reshut_cursor, _, reshut) = drive(
+            commit_document(),
+            8,
+            &[Action::LineDown, Action::ToggleFold, Action::ToggleFold],
+        );
+        wince::assert_eq!(reshut_cursor, 1);
+        #[rustfmt::skip]
+        wince::snapshot_display!(
+            reshut,
+            "<#ebcb8b|#4f5b66|b>Review<#adb0b5|#4f5b66|-> [press c here to draft the review comment]\n",
+            "<#f5f8f8|#65737e|->1111111 <#f6f6f8|#65737e|b>add beta<-|#65737e|->                        \n",
+            "<#c0c5ce|-|b>modified  notes.txt\n",
+            "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
+            "<#9ea1a9|#414a4a|->        1 + <#c0c5ce|#414a4a|->beta<-|#414a4a|->                        \n",
         );
     }
 
