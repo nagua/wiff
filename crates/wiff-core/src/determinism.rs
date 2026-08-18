@@ -14,7 +14,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use nix::fcntl::{Flock, FlockArg};
 use time::OffsetDateTime;
 use ulid::Ulid;
 
@@ -81,15 +80,18 @@ struct Counters {
 /// than corrupting the recording it is meant to make reproducible.
 fn with_counters<T>(pick: impl FnOnce(&mut Counters) -> T) -> T {
     let path = state_path();
-    let file = std::fs::OpenOptions::new()
+    let mut locked = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("opening deterministic state {}: {e}", path.display()));
-    let mut locked = Flock::lock(file, FlockArg::LockExclusive)
-        .unwrap_or_else(|(_, e)| panic!("locking deterministic state {}: {e}", path.display()));
+    // Locked and then read and written through this one handle, so the mandatory
+    // locking Windows applies never blocks our own access.
+    locked
+        .lock()
+        .unwrap_or_else(|e| panic!("locking deterministic state {}: {e}", path.display()));
     let mut text = String::new();
     locked
         .read_to_string(&mut text)

@@ -87,6 +87,48 @@ fn reopen_continues_the_sequence() {
 }
 
 #[test]
+fn a_session_stays_readable_while_a_writer_holds_its_lock() {
+    // The lock-free readers are the reason the lock lives on a sidecar file
+    // rather than on the session file: Windows locks are mandatory, so locking
+    // the session file itself would fail every read taken while an append is in
+    // flight. This pins that a held lock leaves the session fully readable.
+    let base = tempfile::tempdir().unwrap();
+    let (mut log, mut lock) = SessionLog::create(base.path(), "demo", header).unwrap();
+    log.append(&mut lock, comment()).unwrap();
+
+    // The lock is still held here; both read paths must work regardless.
+    let records = read_records(log.path()).unwrap();
+    let got: Vec<(u64, RecordBody)> = records
+        .into_iter()
+        .map(|record| (record.seq.get(), record.body))
+        .collect();
+    wince::assert_eq!(got, vec![(0, header(log.id())), (1, comment())]);
+
+    let reopened = SessionLog::open(log.path()).unwrap();
+    wince::assert_eq!(reopened.next_seq(), 2);
+
+    // And the session file is not the file being locked.
+    let sidecar = log.path().with_extension("lock");
+    wince::assert_eq!(sidecar.exists(), true);
+
+    drop(lock);
+}
+
+#[test]
+fn removing_a_session_deletes_its_lock_sidecar() {
+    let base = tempfile::tempdir().unwrap();
+    let (log, lock) = SessionLog::create(base.path(), "demo", header).unwrap();
+    let path = log.path().to_path_buf();
+    let sidecar = path.with_extension("lock");
+    drop(lock);
+    wince::assert_eq!(sidecar.exists(), true);
+
+    remove_session(&path).unwrap();
+    // Neither the log nor the sidecar it locked through is left behind.
+    wince::assert_eq!((path.exists(), sidecar.exists()), (false, false));
+}
+
+#[test]
 fn a_held_lock_makes_a_second_writer_contended() {
     let base = tempfile::tempdir().unwrap();
     let (log, _lock) = SessionLog::create(base.path(), "demo", header).unwrap();

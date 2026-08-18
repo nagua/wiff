@@ -3,15 +3,19 @@
 //! A session is a JSON-lines file at `<data>/sessions/<project>/<ULID>.jsonl`,
 //! with a sideband `<ULID>.d/` directory beside it. Reads are lock-free and go
 //! by path, so they work even while another process is appending. Appends
-//! require an exclusive [`flock`](nix::fcntl::Flock), held through a
+//! require an exclusive [lock](std::fs::File::lock), held through a
 //! [`SessionLock`] guard; requiring the guard to [`append`](SessionLog::append)
 //! makes "no append without the lock" a compile-time invariant.
+//!
+//! The lock is taken on a sidecar `.lock` file rather than on the session file
+//! itself. Unix locks are advisory, but Windows locks are mandatory and would
+//! fail the lock-free reads above while an append is in flight; locking a file
+//! nobody reads keeps appends exclusive on both platforms without ever making
+//! the session file unreadable.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use nix::fcntl::{Flock, FlockArg};
 
 use crate::error::{Error, Result};
 use crate::identity::ScmType;
@@ -53,8 +57,21 @@ pub struct SessionLog {
 /// the lock.
 #[derive(Debug)]
 pub struct SessionLock {
-    file: Flock<std::fs::File>,
+    file: std::fs::File,
+    // The lock lives in the sidecar file's handle and is released when this
+    // guard is dropped; the field is held for that lifetime and only touched
+    // by `Drop` to unlock it.
+    guard: std::fs::File,
     path: PathBuf,
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // Unlock explicitly rather than relying on the close: a child process
+        // forked concurrently holds a duplicate of the handle until it execs,
+        // and the lock would outlive this guard for that window.
+        let _ = self.guard.unlock();
+    }
 }
 
 /// The outcome of attempting to acquire a session's lock.
@@ -94,6 +111,63 @@ pub enum LockWait {
     NonBlock,
 }
 
+/// The sidecar file whose lock guards appends to the session file at `path`,
+/// named `<ULID>.lock` beside the `<ULID>.jsonl` it guards. Locking this rather
+/// than the session file keeps the session file readable while an append is in
+/// flight; see the module docs.
+fn lock_path(path: &Path) -> PathBuf {
+    path.with_extension("lock")
+}
+
+/// Open a lock file for locking, creating it when absent. Opened for reading as
+/// well as writing because Windows refuses to lock an append-only handle.
+fn open_lock_file(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|source| Error::io(path, source))
+}
+
+/// Take `file`'s exclusive lock per `wait`. Reports contention under
+/// [`LockWait::NonBlock`] as [`Error::Locked`] naming `path`.
+fn lock_exclusive(file: &std::fs::File, path: &Path, wait: LockWait) -> Result<()> {
+    match wait {
+        LockWait::Block => file.lock().map_err(|source| Error::io(path, source)),
+        LockWait::NonBlock => match file.try_lock() {
+            Ok(()) => Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked(path.to_path_buf())),
+            Err(std::fs::TryLockError::Error(source)) => Err(Error::io(path, source)),
+        },
+    }
+}
+
+/// Open the session file at `path` for appending, having first taken the
+/// exclusive lock on its sidecar per `wait`. The returned guard owns both
+/// handles and releases the lock when dropped.
+fn lock_session(path: &Path, wait: LockWait) -> Result<SessionLock> {
+    let lock_file = lock_path(path);
+    let guard = open_lock_file(&lock_file)?;
+    // Contention names the session file, not the sidecar: the sidecar is an
+    // implementation detail and a caller reports the session it could not take.
+    match lock_exclusive(&guard, &lock_file, wait) {
+        Ok(()) => {}
+        Err(Error::Locked(_)) => return Err(Error::Locked(path.to_path_buf())),
+        Err(err) => return Err(err),
+    }
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(|source| Error::io(path, source))?;
+    Ok(SessionLock {
+        file,
+        guard,
+        path: path.to_path_buf(),
+    })
+}
+
 /// The exclusive lock that serializes session creation within one project.
 ///
 /// A session file is named by a freshly minted ULID, so two processes creating
@@ -109,7 +183,7 @@ pub struct ProjectLock {
     // The lock lives in the open file description and is released when the file
     // is dropped; the field is held for that lifetime, never read.
     #[allow(dead_code)]
-    file: Flock<std::fs::File>,
+    file: std::fs::File,
 }
 
 impl ProjectLock {
@@ -121,20 +195,8 @@ impl ProjectLock {
         let dir = sessions_root(base).join(project);
         std::fs::create_dir_all(&dir).map_err(|source| Error::io(&dir, source))?;
         let path = dir.join(".lock");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|source| Error::io(&path, source))?;
-        let arg = match wait {
-            LockWait::Block => FlockArg::LockExclusive,
-            LockWait::NonBlock => FlockArg::LockExclusiveNonblock,
-        };
-        let file = match Flock::lock(file, arg) {
-            Ok(locked) => locked,
-            Err((_, nix::errno::Errno::EAGAIN)) => return Err(Error::Locked(path)),
-            Err((_, errno)) => return Err(Error::io(&path, errno.into())),
-        };
+        let file = open_lock_file(&path)?;
+        lock_exclusive(&file, &path, wait)?;
         Ok(Self { file })
     }
 }
@@ -203,12 +265,10 @@ impl SessionLog {
                 std::io::ErrorKind::AlreadyExists => Error::SessionExists(id),
                 _ => Error::io(&path, source),
             })?;
-        let locked = Flock::lock(file, FlockArg::LockExclusive)
-            .map_err(|(_, errno)| Error::io(&path, errno.into()))?;
-        let mut lock = SessionLock {
-            file: locked,
-            path: path.clone(),
-        };
+        // The file exists now, so the sidecar lock can be taken for it; the
+        // handle above is dropped in favour of the guard's own.
+        drop(file);
+        let mut lock = lock_session(&path, LockWait::Block)?;
         let mut log = Self {
             path,
             id,
@@ -304,16 +364,10 @@ impl SessionLog {
     /// sync check reads the file after the lock is held, so its snapshot is
     /// stable.
     pub fn lock(&self) -> Result<LockAttempt> {
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.path)
-            .map_err(|source| Error::io(&self.path, source))?;
-        let locked = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        let locked = match lock_session(&self.path, LockWait::NonBlock) {
             Ok(locked) => locked,
-            Err((_, nix::errno::Errno::EAGAIN)) => {
-                return Ok(LockAttempt::Contended);
-            }
-            Err((_, errno)) => return Err(Error::io(&self.path, errno.into())),
+            Err(Error::Locked(_)) => return Ok(LockAttempt::Contended),
+            Err(err) => return Err(err),
         };
         let file_next_seq = read_records(&self.path)?
             .last()
@@ -324,13 +378,7 @@ impl SessionLog {
         } else {
             SyncState::Diverged { file_next_seq }
         };
-        Ok(LockAttempt::Acquired {
-            lock: SessionLock {
-                file: locked,
-                path: self.path.clone(),
-            },
-            sync,
-        })
+        Ok(LockAttempt::Acquired { lock: locked, sync })
     }
 
     /// Take the file's exclusive lock per `wait`, then resync our position to
@@ -341,28 +389,12 @@ impl SessionLog {
     /// existing comment) reads it from the returned records rather than parsing
     /// the file a second time.
     pub fn lock_and_sync(&mut self, wait: LockWait) -> Result<(SessionLock, Vec<Record>)> {
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.path)
-            .map_err(|source| Error::io(&self.path, source))?;
-        let arg = match wait {
-            LockWait::Block => FlockArg::LockExclusive,
-            LockWait::NonBlock => FlockArg::LockExclusiveNonblock,
-        };
-        let locked = match Flock::lock(file, arg) {
-            Ok(locked) => locked,
-            Err((_, nix::errno::Errno::EAGAIN)) => return Err(Error::Locked(self.path.clone())),
-            Err((_, errno)) => return Err(Error::io(&self.path, errno.into())),
-        };
+        let lock = lock_session(&self.path, wait)?;
         let records = read_records(&self.path)?;
         self.next_seq = records
             .last()
             .map(|record| record.seq.next().get())
             .unwrap_or(0);
-        let lock = SessionLock {
-            file: locked,
-            path: self.path.clone(),
-        };
         Ok((lock, records))
     }
 }
@@ -801,6 +833,12 @@ pub fn remove_session(path: &Path) -> Result<()> {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(Error::io(&sideband, source)),
+    }
+    let lock_file = lock_path(path);
+    match std::fs::remove_file(&lock_file) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(Error::io(&lock_file, source)),
     }
     Ok(())
 }
