@@ -10,6 +10,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+
+# The recorder only builds its pseudo-terminal machinery on Unix; see main.rs.
+[target.'cfg(unix)'.dependencies]
 portable-pty.workspace = true
 serde_json.workspace = true
 termwiz.workspace = true

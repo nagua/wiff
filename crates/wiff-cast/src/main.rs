@@ -7,22 +7,46 @@
 //! `wiff_core::determinism`) plus a logical recording clock make the output
 //! reproducible, so a regenerated cast differs only when the recorded behaviour
 //! genuinely changed.
+//!
+//! Recording is Unix-only: a scenario drives wiff through a pseudo-terminal and
+//! stages itself with `/bin/sh` prep scripts under a fixed absolute path. On
+//! Windows the recorder builds but refuses to run, so `cargo build --workspace`
+//! stays green there without pretending the harness works.
 
+#[cfg(unix)]
 mod combine;
+#[cfg(unix)]
 mod recorder;
+#[cfg(unix)]
 mod scenario;
+#[cfg(unix)]
 mod script;
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use anyhow::{Context, Result, bail};
 
 /// Where a recording stages its throwaway repo and wiff home. Fixed and absolute
 /// so the paths wiff prints, and the project bucket hashed from the repo's path,
 /// are the same on every machine and a regenerated cast stays byte-identical.
 /// Overridable through `WIFF_CAST_STAGE` for a machine where `/tmp` is unusable.
+#[cfg(unix)]
 const DEFAULT_STAGE: &str = "/tmp/wiff-cast";
 
+/// Refuse to record on Windows, where the pseudo-terminal and `/bin/sh` staging
+/// a scenario depends on are unavailable.
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    eprintln!(
+        "wiff-cast records through a Unix pseudo-terminal and /bin/sh staging, \
+         so it does not run on Windows; record the casts on Unix instead"
+    );
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(unix)]
 fn main() -> Result<()> {
     let wiff = sibling_wiff()?;
     if !wiff.exists() {
@@ -58,6 +82,7 @@ fn main() -> Result<()> {
 /// `--release` build, whose syntax highlighting is fast enough to keep the
 /// capture settle deadline comfortable, and any `CARGO_TARGET_DIR` override,
 /// rather than assuming a debug build under the workspace root.
+#[cfg(unix)]
 fn sibling_wiff() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the recorder executable")?;
     let dir = exe
@@ -68,6 +93,7 @@ fn sibling_wiff() -> Result<PathBuf> {
 
 /// The `.scenario` files under this crate's `scenarios/` directory, sorted by
 /// name for a stable recording order.
+#[cfg(unix)]
 fn scenario_files() -> Result<Vec<PathBuf>> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
     let mut files = Vec::new();
@@ -82,6 +108,7 @@ fn scenario_files() -> Result<Vec<PathBuf>> {
 }
 
 /// The workspace root, derived from this crate's manifest directory.
+#[cfg(unix)]
 fn workspace_root() -> Result<PathBuf> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest
