@@ -700,7 +700,10 @@ fn a_held_project_lock_blocks_a_second_non_blocking_acquire() {
     let contended = ProjectLock::acquire(base.path(), "demo", LockWait::NonBlock).unwrap_err();
     let contended = contended
         .to_string()
-        .replace(base.path().to_str().unwrap(), "BASE");
+        .replace(base.path().to_str().unwrap(), "BASE")
+        // Normalize the platform separator so the snapshot reads the same
+        // whichever separator the host builds paths from.
+        .replace('\\', "/");
     wince::snapshot_display!(
         contended,
         "session BASE/sessions/demo/.lock is locked by another process"

@@ -1983,8 +1983,10 @@ index HASHES
             .expect_err("merge-base fails");
         // git's exit 128 for a bad object is a genuine failure, reported rather
         // than swallowed as a fall-through. The trailing stderr detail varies by
-        // git version, so only the stable head of the message is asserted.
-        let message = error.to_string();
+        // git version, so only the stable head of the message is asserted, and
+        // the status wording is normalized because `ExitStatus` renders as
+        // "exit status" on Unix and "exit code" on Windows.
+        let message = error.to_string().replace("exit code:", "exit status:");
         let normalized = match message.split_once("): ") {
             Some((head, _)) => format!("{head}): STDERR"),
             None => message,

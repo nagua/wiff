@@ -997,7 +997,18 @@ fn capturing_draft_anchors_reports_one_fault_per_damage_across_drafts() {
     let errors: Vec<String> = failures
         .errors
         .iter()
-        .map(|err| err.to_string().replace(&sideband, "TMPDIR"))
+        .map(|err| {
+            err.to_string()
+                .replace(&sideband, "TMPDIR")
+                // Normalize what the platform varies: the path separator, and
+                // the OS's own wording for a missing file.
+                .replace('\\', "/")
+                .replace(
+                    "The system cannot find the file specified. (os error 2)",
+                    "NOT FOUND",
+                )
+                .replace("No such file or directory (os error 2)", "NOT FOUND")
+        })
         .collect();
 
     // No draft gained an anchor.
@@ -1018,7 +1029,7 @@ fn capturing_draft_anchors_reports_one_fault_per_damage_across_drafts() {
     wince::assert_eq!(
         errors,
         vec![
-            "io error at TMPDIR/v7.diff: No such file or directory (os error 2)".to_string(),
+            "io error at TMPDIR/v7.diff: NOT FOUND".to_string(),
             "cannot anchor comment: nope.rs is not part of diff v0".to_string(),
         ]
     );
