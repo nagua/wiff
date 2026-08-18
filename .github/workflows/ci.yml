@@ -19,6 +19,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: make build
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets
+      - run: cargo nextest run --workspace
+
   lint:
     runs-on: ubuntu-latest
     steps:
