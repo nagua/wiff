@@ -439,6 +439,39 @@ pub struct DiffVersionRecord {
     pub head_revision: Option<RevisionId>,
     /// A per-file index of the captured diff.
     pub files: Vec<FileSummary>,
+    /// The commits this version spans, oldest first, when the source has an
+    /// authoritative history. Empty for a working-tree or index capture, whose
+    /// tip is uncommitted, and for a session captured before wiff recorded
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<CommitSummary>,
+}
+
+/// One commit spanned by a diff version, recorded so the review can show what
+/// its author said about the change. Captured alongside the diff rather than
+/// read back from the scm on demand, so it stays consistent with the revisions
+/// the version was pinned to and remains available to a reader that does not
+/// have the repository to hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSummary {
+    /// The commit, in the scm's own notation.
+    pub revision: RevisionId,
+    /// The scm's own abbreviation of [`revision`](Self::revision), for display.
+    /// Recorded rather than derived by truncation, which would mean parsing the
+    /// interior of a revision wiff otherwise treats as opaque.
+    pub short: String,
+    /// The commit author's display name.
+    pub author: String,
+    /// The commit message, subject line first, exactly as the scm stores it.
+    pub message: String,
+}
+
+impl CommitSummary {
+    /// The message's subject line: its first line, or the empty string when the
+    /// message is empty.
+    pub fn subject(&self) -> &str {
+        self.message.lines().next().unwrap_or_default()
+    }
 }
 
 /// A lightweight index entry for one file in a diff version.

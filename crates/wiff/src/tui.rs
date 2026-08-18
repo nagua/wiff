@@ -1292,10 +1292,12 @@ mod tests {
             .join("\n");
         wince::assert_eq!(
             CapturedDiff {
+                commits: Vec::new(),
                 text: normalized,
                 ..recaptured
             },
             CapturedDiff {
+                commits: Vec::new(),
                 text: "\
 diff --git a/f.txt b/f.txt
 new file mode 100644
@@ -1973,6 +1975,7 @@ showing the latest diff (v1)
             scm: Some(ScmType::Git),
         };
         let captured = CapturedDiff {
+            commits: Vec::new(),
             text: "\
 diff --git a/f.txt b/f.txt
 new file mode 100644
@@ -2008,6 +2011,7 @@ new file mode 100644
             scm: Some(ScmType::Git),
         };
         let captured = CapturedDiff {
+            commits: Vec::new(),
             text: "\
 diff --git a/f.txt b/f.txt
 new file mode 100644
@@ -2121,6 +2125,7 @@ new file mode 100644
             scm: Some(ScmType::Git),
         };
         let captured = CapturedDiff {
+            commits: Vec::new(),
             text: "\
 diff --git a/f.txt b/f.txt
 new file mode 100644

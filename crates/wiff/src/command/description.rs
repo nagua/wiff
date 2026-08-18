@@ -145,6 +145,7 @@ diff --git a/f.txt b/f.txt
 
     fn session(base: &Path) -> SessionLog {
         let captured = CapturedDiff {
+            commits: Vec::new(),
             text: DIFF.to_string(),
             source: SourceKind::Stdin,
             base_revision: None,

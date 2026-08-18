@@ -14,8 +14,8 @@ use crate::error::{Error, Result};
 use crate::hash::SidebandHash;
 use crate::identity::ProjectIdentity;
 use crate::record::{
-    Author, Description, DiffVersionRecord, FORMAT_VERSION, FileSummary, ForgeUrl, RecordBody,
-    RevisionId, Seq, SessionHeader, VersionNumber,
+    Author, Description, DiffVersionRecord, FORMAT_VERSION, FileSummary, ForgeUrl, RecordBody, Seq,
+    SessionHeader, VersionNumber,
 };
 use crate::refresh::{RefreshOutcome, refresh_session};
 use crate::session::{LockWait, ProjectLock, SessionLock, SessionLog, session_with_source};
@@ -194,15 +194,7 @@ impl ProjectLock {
                     forge: new.forge,
                 })
             })?;
-        write_diff_version(
-            &mut log,
-            &mut lock,
-            VersionNumber(0),
-            &captured.text,
-            captured.base_revision.clone(),
-            captured.base_tip_relative,
-            captured.head_revision.clone(),
-        )?;
+        write_diff_version(&mut log, &mut lock, VersionNumber(0), captured)?;
         for event in initial {
             log.append(&mut lock, event)?;
         }
@@ -224,11 +216,9 @@ pub fn write_diff_version(
     log: &mut SessionLog,
     lock: &mut SessionLock,
     number: VersionNumber,
-    diff_text: &str,
-    base_revision: Option<RevisionId>,
-    base_tip_relative: bool,
-    head_revision: Option<RevisionId>,
+    captured: &CapturedDiff,
 ) -> Result<Seq> {
+    let diff_text = &captured.text;
     let diff = parse(diff_text)?;
     let dir = log.sideband_dir();
     std::fs::create_dir_all(&dir).map_err(|source| Error::io(&dir, source))?;
@@ -247,10 +237,11 @@ pub fn write_diff_version(
     let record = DiffVersionRecord {
         number,
         diff_hash: SidebandHash::of(diff_text.as_bytes()),
-        base_revision,
-        base_tip_relative,
-        head_revision,
+        base_revision: captured.base_revision.clone(),
+        base_tip_relative: captured.base_tip_relative,
+        head_revision: captured.head_revision.clone(),
         files,
+        commits: captured.commits.clone(),
     };
     log.append(lock, RecordBody::DiffVersion(record))
 }

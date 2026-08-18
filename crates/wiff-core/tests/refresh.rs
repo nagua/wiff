@@ -56,6 +56,7 @@ fn identity() -> ProjectIdentity {
 /// A stdin capture of `text`, the one-shot source a refresh test replays.
 fn stdin_capture(text: &str) -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: text.to_string(),
         source: SourceKind::Stdin,
         base_revision: None,
@@ -68,6 +69,7 @@ fn stdin_capture(text: &str) -> CapturedDiff {
 /// whether the base was anchored to the tip under review.
 fn scm_capture(text: &str, base: &str, tip_relative: bool) -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: text.to_string(),
         source: SourceKind::Scm(ScmSource {
             scm: ScmType::Git,

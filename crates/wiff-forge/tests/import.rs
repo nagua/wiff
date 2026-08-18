@@ -69,6 +69,7 @@ fn identity() -> ProjectIdentity {
 /// in-repo caller's `GitSource` over the pinned commits would produce.
 fn captured() -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: DIFF.to_string(),
         source: SourceKind::Scm(ScmSource {
             scm: ScmType::Git,

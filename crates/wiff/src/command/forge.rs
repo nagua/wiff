@@ -577,6 +577,10 @@ async fn forge_diff_source(
         base_revision: Some(fetched.base_commit().clone()),
         base_tip_relative: false,
         head_revision: Some(fetched.head_commit().clone()),
+        // A pull request does have commits behind it, but they come from the
+        // forge's own API rather than a local repository; wiff does not fetch
+        // them yet.
+        commits: Vec::new(),
     })
 }
 

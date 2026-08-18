@@ -47,6 +47,7 @@ fn identity() -> ProjectIdentity {
 fn session() -> (tempfile::TempDir, SessionLog) {
     let base = tempfile::tempdir().unwrap();
     let captured = CapturedDiff {
+        commits: Vec::new(),
         text: DIFF.to_string(),
         source: SourceKind::Stdin,
         base_revision: None,
@@ -180,6 +181,7 @@ fn adding_comments_captures_anchors_and_folds_to_current_state() {
     wince::assert_eq!(
         state.versions,
         vec![DiffVersionRecord {
+            commits: Vec::new(),
             number: VersionNumber(0),
             diff_hash: SidebandHash::of(DIFF.as_bytes()),
             base_revision: None,

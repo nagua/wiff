@@ -460,6 +460,7 @@ diff --git a/f.txt b/f.txt
     /// and `#2` in the order they were added.
     fn two_comment_session(base: &Path) -> (std::path::PathBuf, Ulid, Ulid) {
         let captured = CapturedDiff {
+            commits: Vec::new(),
             text: DIFF.to_string(),
             source: SourceKind::Stdin,
             base_revision: None,

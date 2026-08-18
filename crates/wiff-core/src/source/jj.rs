@@ -618,6 +618,8 @@ impl DiffSource for JjSource {
             base_revision: Some(base),
             base_tip_relative: resolved.tip_relative,
             head_revision,
+            // Listing the commits a jj capture spans is not implemented yet.
+            commits: Vec::new(),
         })
     }
 }

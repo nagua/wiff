@@ -268,6 +268,7 @@ mod fixture {
                 forge: None,
             },
             versions: vec![DiffVersionRecord {
+                commits: Vec::new(),
                 number: VersionNumber(0),
                 diff_hash: SidebandHash::of(b"main.rs"),
                 base_revision: None,

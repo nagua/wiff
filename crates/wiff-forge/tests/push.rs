@@ -103,6 +103,7 @@ fn header() -> SessionHeader {
 /// Version 0 captured at [`HEAD`], the commit an inline comment anchors against.
 fn version() -> DiffVersionRecord {
     DiffVersionRecord {
+        commits: Vec::new(),
         number: VersionNumber(0),
         diff_hash: wiff_core::SidebandHash::of(b"f.txt"),
         base_revision: None,
@@ -595,6 +596,7 @@ fn a_line_comment_on_an_uncommitted_version_is_refused() {
     // A line comment against it is refused by name rather than degraded to a
     // locationless review-level post.
     let headless = DiffVersionRecord {
+        commits: Vec::new(),
         number: VersionNumber(0),
         diff_hash: wiff_core::SidebandHash::of(b"f.txt"),
         base_revision: None,

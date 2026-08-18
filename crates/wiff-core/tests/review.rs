@@ -89,6 +89,7 @@ fn header() -> SessionHeader {
 
 fn version(number: u32, path: &str) -> DiffVersionRecord {
     DiffVersionRecord {
+        commits: Vec::new(),
         number: VersionNumber(number),
         diff_hash: SidebandHash::of(path.as_bytes()),
         base_revision: None,

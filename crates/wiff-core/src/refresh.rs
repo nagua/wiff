@@ -120,15 +120,7 @@ where
     let base_shift = base_shift(latest, &captured);
     let new_diff = parse(&captured.text)?;
 
-    write_diff_version(
-        log,
-        &mut lock,
-        number,
-        &captured.text,
-        captured.base_revision.clone(),
-        captured.base_tip_relative,
-        captured.head_revision.clone(),
-    )?;
+    write_diff_version(log, &mut lock, number, &captured)?;
 
     // Comments authored against the same version share a parsed old diff.
     let mut old_diffs: HashMap<VersionNumber, Diff> = HashMap::new();

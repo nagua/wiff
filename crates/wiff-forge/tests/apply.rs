@@ -91,6 +91,7 @@ fn header(id: SessionId) -> SessionHeader {
 /// Version 0 captured at [`HEAD`], the commit an inline comment anchors against.
 fn version() -> DiffVersionRecord {
     DiffVersionRecord {
+        commits: Vec::new(),
         number: VersionNumber(0),
         diff_hash: SidebandHash::of(b"f.txt"),
         base_revision: None,

@@ -19,7 +19,7 @@ use async_trait::async_trait;
 
 use crate::error::Result;
 use crate::identity::ScmType;
-use crate::record::{RevisionId, SourceKind};
+use crate::record::{CommitSummary, RevisionId, SourceKind};
 use crate::session_id::SessionId;
 
 pub use explore::{ExploreCapture, SkipReason, capture_explore};
@@ -80,6 +80,10 @@ pub struct CapturedDiff {
     /// The tip commit the diff was captured at, absent for a working-tree or
     /// index capture whose tip is the uncommitted state.
     pub head_revision: Option<RevisionId>,
+    /// The commits the diff spans, oldest first, when the source has an
+    /// authoritative history. Empty for a working-tree or index capture, whose
+    /// tip is uncommitted.
+    pub commits: Vec<CommitSummary>,
 }
 
 /// A producer of unified diff text.

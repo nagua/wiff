@@ -75,6 +75,8 @@ async fn recapture(state: &ReviewState) -> anyhow::Result<CapturedDiff> {
             base_revision: None,
             base_tip_relative: false,
             head_revision: None,
+            // A piped diff is a bare snapshot with no history behind it.
+            commits: Vec::new(),
         }),
         None => bail!("this session's diff came from stdin; pipe the new diff on stdin"),
     }

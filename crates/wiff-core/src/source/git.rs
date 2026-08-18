@@ -18,7 +18,7 @@ use crate::base_resolve::{RevisionResolver, resolve_base};
 use crate::base_ruleset::{BaseRuleset, parse_ruleset};
 use crate::error::{Error, Result};
 use crate::identity::ScmType;
-use crate::record::{RevisionId, ScmSource, SourceKind, TipRule};
+use crate::record::{CommitSummary, RevisionId, ScmSource, SourceKind, TipRule};
 use crate::session_id::SessionId;
 use crate::source::{
     CapturedDiff, DiffSource, FetchSource, HeadBranch, Remote, ScmRepo, TrackingBranch,
@@ -215,6 +215,58 @@ impl GitRepo {
         let output = self.git(args, env).await?;
         String::from_utf8(output.stdout)
             .map_err(|source| Error::Source(format!("git diff was not valid UTF-8: {source}")))
+    }
+
+    /// The commits in `base..tip`, oldest first: those reachable from the tip
+    /// but not the base, which are exactly the commits the captured diff spans.
+    ///
+    /// Fields are NUL-separated and whole records `\x1e`-separated, because a
+    /// commit message is free-form text that may contain any line at all: a
+    /// line-oriented format could not tell a message's own body from the start
+    /// of the next record. `--no-show-signature` keeps a signed commit's
+    /// verification output from being read as message text.
+    async fn commits(&self, base: &RevisionId, tip: &RevisionId) -> Result<Vec<CommitSummary>> {
+        let output = self
+            .git(
+                [
+                    OsString::from("log"),
+                    "--reverse".into(),
+                    "--no-show-signature".into(),
+                    "--format=%H%x00%h%x00%an%x00%B%x1e".into(),
+                    "--end-of-options".into(),
+                    format!("{}..{}", base.as_str(), tip.as_str()).into(),
+                ],
+                GitEnv::default(),
+            )
+            .await?;
+        let text = String::from_utf8(output.stdout)
+            .map_err(|source| Error::Source(format!("git log was not valid UTF-8: {source}")))?;
+        let mut commits = Vec::new();
+        for record in text.split('\x1e') {
+            // git writes a newline after each record's terminator, which leads
+            // the next record.
+            let record = record.trim_start_matches('\n');
+            if record.is_empty() {
+                continue;
+            }
+            let mut fields = record.splitn(4, '\0');
+            let (Some(revision), Some(short), Some(author), Some(message)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return Err(Error::Source(
+                    "git log printed a commit record with missing fields".to_string(),
+                ));
+            };
+            commits.push(CommitSummary {
+                revision: RevisionId(revision.to_string()),
+                short: short.to_string(),
+                author: author.to_string(),
+                // %B keeps the message's own blank lines but leaves git's
+                // trailing newline on the end.
+                message: message.trim_end().to_string(),
+            });
+        }
+        Ok(commits)
     }
 
     /// Run a git subcommand under the repo and return its output on success.
@@ -1168,6 +1220,12 @@ impl DiffSource for GitSource {
             },
             _ => None,
         };
+        // A working-tree or index capture has no committed tip, so there is no
+        // commit whose message describes it; a committed tip spans base..tip.
+        let commits = match head_revision {
+            Some(ref head) => self.repo.commits(&base, head).await?,
+            None => Vec::new(),
+        };
         Ok(CapturedDiff {
             text,
             source: SourceKind::Scm(ScmSource {
@@ -1179,6 +1237,7 @@ impl DiffSource for GitSource {
             base_revision: Some(base),
             base_tip_relative: resolved.tip_relative,
             head_revision,
+            commits,
         })
     }
 }
@@ -1192,7 +1251,7 @@ mod tests {
     use crate::base_resolve::{ResolvedBase, RevisionResolver, resolve_base};
     use crate::base_ruleset::{BaseRuleset, parse_ruleset};
     use crate::identity::ScmType;
-    use crate::record::{RevisionId, ScmSource, SourceKind, TipRule};
+    use crate::record::{CommitSummary, RevisionId, ScmSource, SourceKind, TipRule};
     use crate::session_id::SessionId;
     use crate::source::{DiffSource, FetchSource, HeadBranch, Remote, ScmRepo, TrackingBranch};
 
@@ -1350,6 +1409,93 @@ index HASHES
         // expected.
         wince::assert_eq!(captured.base_tip_relative, true);
         wince::assert_eq!(captured.head_revision, Some(head));
+    }
+
+    /// Render a captured commit list whole. Commit ids vary per run, so each is
+    /// reported by its shape — the length git gives an object name, and whether
+    /// the recorded abbreviation really abbreviates it — rather than verbatim.
+    fn render_commits(commits: &[CommitSummary]) -> String {
+        commits
+            .iter()
+            .map(|commit| {
+                format!(
+                    "id len {} short {} abbreviates it {}\nauthor {}\nmessage {:?}\n",
+                    commit.revision.as_str().len(),
+                    commit.short.len(),
+                    commit.revision.as_str().starts_with(&commit.short),
+                    commit.author,
+                    commit.message,
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_revision_capture_records_every_commit_it_spans_oldest_first() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        let (r, h) = (repo.path(), home.path());
+        git(r, h, &["init", "-q", "-b", "main"]);
+        std::fs::write(r.join("f.txt"), "alpha\n").expect("write");
+        git(r, h, &["add", "f.txt"]);
+        git(r, h, &["commit", "-q", "-m", "add f"]);
+        git(r, h, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(r.join("f.txt"), "alpha\nbeta\n").expect("write");
+        // A body below the subject, with its own blank line, is the shape the
+        // review has to show intact.
+        git(
+            r,
+            h,
+            &[
+                "commit",
+                "-qa",
+                "-m",
+                "add beta\n\nThe body explains why,\nover two lines.\n",
+            ],
+        );
+        std::fs::write(r.join("f.txt"), "alpha\nbeta\ngamma\n").expect("write");
+        git(r, h, &["commit", "-qa", "-m", "add gamma"]);
+
+        let captured = GitSource::revision(
+            r,
+            BaseRuleset::new("merge-base(trunk)"),
+            TipRule::Ref {
+                name: "refs/heads/feature".to_string(),
+            },
+        )
+        .capture()
+        .await
+        .expect("capture");
+        // Oldest first, so the list reads in the order the work was done, and
+        // git's trailing newline is off each message.
+        wince::snapshot_str!(
+            render_commits(&captured.commits),
+            "id len 40 short 7 abbreviates it true\n",
+            "author wez\n",
+            "message \"add beta\\n\\nThe body explains why,\\nover two lines.\"\n",
+            "id len 40 short 7 abbreviates it true\n",
+            "author wez\n",
+            "message \"add gamma\"\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_working_copy_capture_records_no_commits() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        let (r, h) = (repo.path(), home.path());
+        git(r, h, &["init", "-q", "-b", "main"]);
+        std::fs::write(r.join("f.txt"), "alpha\n").expect("write");
+        git(r, h, &["add", "f.txt"]);
+        git(r, h, &["commit", "-q", "-m", "add f"]);
+        std::fs::write(r.join("f.txt"), "alpha\nbeta\n").expect("write");
+
+        // The tip is the uncommitted state, so no commit message describes it.
+        let captured = GitSource::working_copy(r, BaseRuleset::new("parent(@)"))
+            .capture()
+            .await
+            .expect("capture");
+        wince::assert_eq!(render_commits(&captured.commits), String::new());
     }
 
     #[tokio::test]

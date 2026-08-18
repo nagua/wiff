@@ -73,6 +73,9 @@ pub fn capture_explore(root: &Path, paths: &[String]) -> ExploreCapture {
             base_revision: None,
             base_tip_relative: false,
             head_revision: None,
+            // An explore capture shows working-tree files as they stand, with
+            // no history behind them.
+            commits: Vec::new(),
         },
         skipped,
     }

@@ -44,6 +44,7 @@ fn identity() -> ProjectIdentity {
 
 fn stdin_diff() -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: DIFF.to_string(),
         source: SourceKind::Stdin,
         base_revision: None,
@@ -94,6 +95,7 @@ fn create_session_writes_header_version_and_sideband() {
         (
             1,
             RecordBody::DiffVersion(DiffVersionRecord {
+                commits: Vec::new(),
                 number: VersionNumber(0),
                 diff_hash: SidebandHash::of(DIFF.as_bytes()),
                 base_revision: None,
@@ -130,6 +132,7 @@ fn create_forge_session_binds_the_pull_request_under_the_chosen_id() {
     let forge = ForgeUrl::parse("https://github.com/octo/demo/pull/7").unwrap();
     let session = SessionId::new();
     let captured = CapturedDiff {
+        commits: Vec::new(),
         text: DIFF.to_string(),
         source: SourceKind::Forge,
         base_revision: Some(RevisionId("base".to_string())),
@@ -171,6 +174,7 @@ fn create_forge_session_binds_the_pull_request_under_the_chosen_id() {
         (
             1,
             RecordBody::DiffVersion(DiffVersionRecord {
+                commits: Vec::new(),
                 number: VersionNumber(0),
                 diff_hash: SidebandHash::of(DIFF.as_bytes()),
                 base_revision: Some(RevisionId("base".to_string())),
@@ -202,6 +206,7 @@ fn create_forge_session_rejects_an_id_that_already_names_a_session() {
     let forge = ForgeUrl::parse("https://github.com/octo/demo/pull/7").unwrap();
     let session = SessionId::new();
     let captured = CapturedDiff {
+        commits: Vec::new(),
         text: DIFF.to_string(),
         source: SourceKind::Forge,
         base_revision: Some(RevisionId("base".to_string())),
@@ -275,6 +280,7 @@ fn create_session_writes_an_initial_description_after_the_diff() {
         (
             1,
             RecordBody::DiffVersion(DiffVersionRecord {
+                commits: Vec::new(),
                 number: VersionNumber(0),
                 diff_hash: SidebandHash::of(DIFF.as_bytes()),
                 base_revision: None,
@@ -325,6 +331,7 @@ fn create_session_writes_an_initial_description_after_the_diff() {
                 forge: None,
             },
             versions: vec![DiffVersionRecord {
+                commits: Vec::new(),
                 number: VersionNumber(0),
                 diff_hash: SidebandHash::of(DIFF.as_bytes()),
                 base_revision: None,
@@ -436,6 +443,7 @@ fn actor() -> Author {
 /// A working-tree capture of `text` on the `topic` branch.
 fn topic_capture(text: &str) -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: text.to_string(),
         source: SourceKind::Scm(ScmSource {
             scm: ScmType::Git,
@@ -452,6 +460,7 @@ fn topic_capture(text: &str) -> CapturedDiff {
 /// A capture of the same file on a different branch, a distinct range.
 fn other_capture(text: &str) -> CapturedDiff {
     CapturedDiff {
+        commits: Vec::new(),
         text: text.to_string(),
         source: SourceKind::Scm(ScmSource {
             scm: ScmType::Git,

@@ -189,6 +189,8 @@ impl NewArgs {
                 base_revision: None,
                 base_tip_relative: false,
                 head_revision: None,
+                // A piped diff is a bare snapshot with no history behind it.
+                commits: Vec::new(),
             });
         }
         let root = identity.repo_root.clone().context(
