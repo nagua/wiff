@@ -16,13 +16,23 @@
 //! say) are lost. The reply arrives within milliseconds on a real terminal, so
 //! the window is small, and type-ahead into a review that has not yet drawn is
 //! rare.
+//!
+//! The probe reads the reply from `/dev/tty`, so it runs only on Unix. On
+//! Windows [`terminal_background`] reports nothing and the dark theme stays in
+//! place; the decoding below is still built there so its tests run everywhere.
 
+#[cfg(unix)]
 use std::io::{IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::errno::Errno;
+#[cfg(unix)]
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+#[cfg(unix)]
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use termwiz::escape::csi::{CsiParam, Device};
 use termwiz::escape::osc::{ColorOrQuery, DynamicColorNumber, OperatingSystemCommand};
@@ -36,6 +46,7 @@ use wiff_diff::Rgb;
 /// answers nothing. It is kept short because that stall is a blank screen before
 /// the review draws, and the cost of giving up early is merely keeping the dark
 /// theme, which the reviewer can change with the theme picker.
+#[cfg(unix)]
 const REPLY_DEADLINE: Duration = Duration::from_millis(250);
 
 /// Query the terminal for its background color, returning `None` when it does
@@ -45,6 +56,7 @@ const REPLY_DEADLINE: Duration = Duration::from_millis(250);
 /// Blocking: writes the query and waits (up to [`REPLY_DEADLINE`]) for the
 /// reply. The caller must not read the tty for the duration, or the reply is
 /// consumed as input.
+#[cfg(unix)]
 pub(crate) fn terminal_background() -> Option<Rgb> {
     if !std::io::stdout().is_terminal() {
         return None;
@@ -55,9 +67,18 @@ pub(crate) fn terminal_background() -> Option<Rgb> {
     query_terminal().ok().and_then(|reply| reply.background)
 }
 
+/// Query the terminal for its background color. Windows has no `/dev/tty` to
+/// read the reply from, so this always reports nothing and the dark theme stays
+/// in place.
+#[cfg(windows)]
+pub(crate) fn terminal_background() -> Option<Rgb> {
+    None
+}
+
 /// Open the tty, write the OSC 11 query and the DA1 sentinel, and decode the
 /// replies. Separated from [`terminal_background`] so the fallible tty setup
 /// funnels through one `?` chain.
+#[cfg(unix)]
 fn query_terminal() -> std::io::Result<TerminalReply> {
     // Open the tty blocking for the write, so a momentarily full output buffer
     // parks the write rather than failing it: a non-blocking write treats a full
@@ -81,6 +102,9 @@ fn query_terminal() -> std::io::Result<TerminalReply> {
 /// What the terminal reported in reply to the probe queries, together with the
 /// sentinel that marks the end of its replies.
 #[derive(Default)]
+// Only the Unix probe and the tests construct a reply, so a non-test Windows
+// build sees the decoding as unused.
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 struct TerminalReply {
     /// The terminal background from OSC 11, or `None` when the terminal did not
     /// answer the query.
@@ -90,11 +114,15 @@ struct TerminalReply {
     sentinel_seen: bool,
 }
 
+// Only the Unix probe and the tests decode a reply, so a non-test Windows build
+// sees the decoding as unused.
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 impl TerminalReply {
     /// Read the tty until the DA1 sentinel arrives or the deadline elapses,
     /// decoding each chunk as it arrives. A single parser is fed the chunks
     /// incrementally, so a reply split across reads is still decoded and the
     /// growing buffer is never re-parsed.
+    #[cfg(unix)]
     fn read(tty: &mut std::fs::File) -> Self {
         let deadline = Instant::now() + REPLY_DEADLINE;
         let mut parser = Parser::new();
@@ -165,6 +193,7 @@ impl TerminalReply {
 /// (a VT525 answering `?65;...`, say) parses as an unspecified private CSI
 /// ending in `c`. Both are DA replies, and the reported model does not matter to
 /// the probe.
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 fn is_device_attributes_reply(csi: &CSI) -> bool {
     match csi {
         CSI::Device(device) => matches!(**device, Device::DeviceAttributes(_)),

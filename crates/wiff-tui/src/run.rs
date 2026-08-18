@@ -9,6 +9,7 @@
 use std::io::{self, Stdout};
 use std::time::Duration;
 
+#[cfg(unix)]
 use nix::sys::signal::{Signal, raise};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::cursor::Show;
@@ -794,6 +795,7 @@ fn take_over_terminal() -> io::Result<()> {
 
 /// Suspend wiff into the shell's job control. Blocks until the process is
 /// continued, then retakes the alternate screen in raw mode.
+#[cfg(unix)]
 fn suspend() -> io::Result<()> {
     restore_terminal();
     // A stop signal stops every thread, the background highlight pool included,
@@ -802,6 +804,14 @@ fn suspend() -> io::Result<()> {
     // discards the stop and it returns without ever stopping.
     raise(Signal::SIGTSTP).map_err(io::Error::other)?;
     take_over_terminal()
+}
+
+/// Suspend wiff into the shell's job control. Windows has no job control to
+/// suspend into and no stop signal to raise, so the request is ignored and the
+/// review stays on screen; the caller repaints either way.
+#[cfg(windows)]
+fn suspend() -> io::Result<()> {
+    Ok(())
 }
 
 impl Drop for TerminalGuard {

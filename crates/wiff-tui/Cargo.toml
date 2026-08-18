@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 bitflags.workspace = true
 fancy-regex.workspace = true
-nix.workspace = true
 nucleo-matcher.workspace = true
 pulldown-cmark.workspace = true
 ratatui = { workspace = true, features = ["crossterm"] }
@@ -22,6 +21,9 @@ tui-textarea.workspace = true
 ulid.workspace = true
 wiff-core.workspace = true
 wiff-diff.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
