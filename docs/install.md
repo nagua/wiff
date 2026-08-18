@@ -27,7 +27,16 @@ by setting `WIFF_BIN_DIR` in the environment).
 | Linux, arm64 | `aarch64-unknown-linux-musl` |
 | macOS, Apple silicon | `aarch64-apple-darwin` |
 | macOS, Intel | `x86_64-apple-darwin` |
-| Windows | Not currently supported |
+| Windows | No prebuilt binary yet; build [from git](#from-git) |
+
+## Supported platforms
+
+wiff runs on Linux, macOS, and Windows.
+
+Two things differ on Windows. Suspending wiff back to the shell (the `suspend`
+binding, `Ctrl-Z` by default) does nothing, because Windows has no job control
+to suspend into. And `wiff-cast`, the screencast recorder used to build the
+documentation, is Unix-only; it is not part of a normal install.
 
 ## From git
 
