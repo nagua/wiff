@@ -160,6 +160,8 @@ impl GitRepo {
     async fn diff(&self, trailing: &[OsString], env: GitEnv<'_>) -> Result<String> {
         let mut args: Vec<OsString> = vec![
             "diff".into(),
+            // An external diff driver would replace the unified diff wiff parses.
+            "--no-ext-diff".into(),
             format!("--unified={GIT_CONTEXT_LINES}").into(),
         ];
         args.extend_from_slice(trailing);
@@ -208,7 +210,17 @@ impl GitRepo {
     /// result for the caller to interpret.
     async fn spawn(&self, args: &[OsString], env: GitEnv<'_>) -> Result<Output> {
         let mut command = Command::new("git");
-        command.arg("-C").arg(&self.repo_root).args(args);
+        command.arg("-C").arg(&self.repo_root);
+        // Pin the diff format wiff parses. A user's own git configuration can
+        // otherwise rewrite the prefixes (`diff.mnemonicPrefix` emits `c/` and
+        // `w/`), which would record every path wrong. An external diff driver
+        // is turned off per-command with `--no-ext-diff`, since clearing
+        // `diff.external` here would ask git to spawn an empty command.
+        command.args(["-c", "diff.mnemonicPrefix=false"]);
+        command.args(["-c", "diff.noprefix=false"]);
+        command.args(["-c", "diff.srcPrefix=a/"]);
+        command.args(["-c", "diff.dstPrefix=b/"]);
+        command.args(args);
         command.stdin(Stdio::null());
         if let Some(index) = env.index {
             command.env("GIT_INDEX_FILE", index);
@@ -1195,6 +1207,51 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[tokio::test]
+    async fn a_capture_ignores_user_configuration_that_would_rewrite_the_diff_format() {
+        // wiff parses `a/` and `b/` prefixes, so any git configuration that
+        // rewrites them (`diff.mnemonicPrefix` emits `c/` and `w/`) would record
+        // every path wrong, and an external diff driver would replace the patch
+        // wholesale. These are set in the repository's own config, which a
+        // capture inherits whatever the environment holds, so this pins that the
+        // capture pins the format it needs rather than trusting the user's.
+        let repo = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        git(repo.path(), home.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("f.txt"), "alpha\n").expect("write");
+        git(repo.path(), home.path(), &["add", "f.txt"]);
+        git(repo.path(), home.path(), &["commit", "-q", "-m", "add f"]);
+
+        for (key, value) in [
+            ("diff.mnemonicPrefix", "true"),
+            ("diff.noprefix", "true"),
+            ("diff.srcPrefix", "SRC/"),
+            ("diff.dstPrefix", "DST/"),
+            ("diff.external", "this-command-does-not-exist"),
+        ] {
+            git(repo.path(), home.path(), &["config", key, value]);
+        }
+
+        std::fs::write(repo.path().join("f.txt"), "alpha\nbeta\n").expect("write");
+        let base = GitSource::pinned_base_at_head(repo.path())
+            .await
+            .expect("base");
+        let captured = GitSource::working_copy(repo.path(), base)
+            .capture()
+            .await
+            .expect("capture");
+
+        let expected = "\
+diff --git a/f.txt b/f.txt
+index HASHES
+--- a/f.txt
++++ b/f.txt
+@@ -1 +1,2 @@
+ alpha
++beta";
+        wince::assert_eq!(stable(&captured.text), expected.to_string());
     }
 
     #[tokio::test]
