@@ -32,6 +32,26 @@ pub const DEFAULT_LIGHT_THEME: &str = "GitHub";
 /// colorscheme. It is the default dark theme, named by [`DEFAULT_DARK_THEME`].
 const WEZ_THEME: &str = include_str!("../assets/wez.tmTheme");
 
+/// The themes wiff bundles itself, on top of bat's collection: the wez palette
+/// and the three Kanagawa variants, each translated from the upstream
+/// colorscheme's own palette and role mapping. A theme is listed here under the
+/// name reviewers select it by, which is also the `name` inside its tmTheme.
+const BUNDLED_THEMES: &[(&str, &str)] = &[
+    (DEFAULT_DARK_THEME, WEZ_THEME),
+    (
+        "Kanagawa Wave",
+        include_str!("../assets/kanagawa-wave.tmTheme"),
+    ),
+    (
+        "Kanagawa Dragon",
+        include_str!("../assets/kanagawa-dragon.tmTheme"),
+    ),
+    (
+        "Kanagawa Lotus",
+        include_str!("../assets/kanagawa-lotus.tmTheme"),
+    ),
+];
+
 /// The newline-aware syntaxes, bat's expanded grammar collection by way of
 /// two-face, built once and shared. It reaches languages syntect's own defaults
 /// omit, such as TOML and TypeScript.
@@ -40,22 +60,29 @@ static SYNTAXES: LazyLock<Arc<SyntaxSet>> =
 
 /// The selectable syntax themes, bat's curated collection by way of two-face.
 /// Each theme is decompressed on first use, so listing the names or reading one
-/// theme does not pay for the whole collection. The bundled wez theme is kept
-/// separately in [`WEZ`] and folded in by [`theme`].
+/// theme does not pay for the whole collection. wiff's own themes are kept
+/// separately in [`BUNDLED`] and folded in by [`theme`].
 static THEMES: LazyLock<LazyThemeSet> =
     LazyLock::new(|| LazyThemeSet::from(two_face::theme::extra()));
 
-/// The bundled wez theme, parsed once from [`WEZ_THEME`].
-static WEZ: LazyLock<Theme> = LazyLock::new(|| {
-    ThemeSet::load_from_reader(&mut std::io::Cursor::new(WEZ_THEME))
-        .expect("bundled wez theme parses")
+/// wiff's own themes, parsed once from [`BUNDLED_THEMES`].
+static BUNDLED: LazyLock<BTreeMap<&'static str, Theme>> = LazyLock::new(|| {
+    BUNDLED_THEMES
+        .iter()
+        .map(|(name, source)| {
+            let theme = ThemeSet::load_from_reader(&mut std::io::Cursor::new(*source))
+                .expect("bundled theme parses");
+            (*name, theme)
+        })
+        .collect()
 });
 
-/// The built-in theme `name`, the bundled wez palette or one of bat's themes,
-/// or `None` when no such theme is bundled or it is not a true-color theme.
+/// The built-in theme `name`, one of wiff's bundled palettes or one of bat's
+/// themes, or `None` when no such theme is bundled or it is not a true-color
+/// theme.
 fn theme(name: &str) -> Option<Theme> {
-    if name == DEFAULT_DARK_THEME {
-        return Some(WEZ.clone());
+    if let Some(bundled) = BUNDLED.get(name) {
+        return Some(bundled.clone());
     }
     THEMES
         .get(name)
@@ -149,7 +176,7 @@ pub fn theme_names() -> Vec<String> {
         .filter(|name| THEMES.get(name).is_some_and(is_truecolor))
         .map(String::from)
         .collect();
-    names.push(DEFAULT_DARK_THEME.to_string());
+    names.extend(BUNDLED.keys().map(|name| String::from(*name)));
     names.sort();
     names
 }
@@ -588,7 +615,10 @@ impl LiveHighlighter {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{HighlightError, HighlightedLine, Highlighter, Rgb, Style, StyledSpan, ThemeName};
+    use super::{
+        HighlightError, HighlightedLine, Highlighter, Rgb, Style, StyledSpan, ThemeName,
+        theme_chrome, theme_names,
+    };
     use crate::line::LineNo;
     use crate::model::{DiffLine, FileDiff, FileStatus, Hunk, LineKind, Side};
 
@@ -634,6 +664,15 @@ mod tests {
                 italic,
                 underline,
             },
+        }
+    }
+
+    /// Render a chrome color as `#rrggbb`, or `none` when the theme leaves it
+    /// unset, so a whole palette can be asserted as one readable string.
+    fn hex(color: Option<Rgb>) -> String {
+        match color {
+            Some(Rgb { r, g, b }) => format!("#{r:02x}{g:02x}{b:02x}"),
+            None => "none".to_string(),
         }
     }
 
@@ -933,6 +972,86 @@ mod tests {
                     span("item", "#c3c3c3"),
                 ],
             ]
+        );
+    }
+
+    #[test]
+    fn every_bundled_theme_is_selectable_and_carries_its_chrome() {
+        // The bundled tmThemes are parsed lazily, so a malformed one would only
+        // surface when a reviewer picked it. Listing them and reading each one's
+        // chrome forces every parse and pins the palette the interface derives
+        // itself from.
+        let names: Vec<String> = theme_names()
+            .into_iter()
+            .filter(|name| name == "wez" || name.starts_with("Kanagawa"))
+            .collect();
+        wince::assert_eq!(
+            names,
+            vec![
+                "Kanagawa Dragon".to_string(),
+                "Kanagawa Lotus".to_string(),
+                "Kanagawa Wave".to_string(),
+                "wez".to_string(),
+            ]
+        );
+        let chrome: Vec<String> = names
+            .iter()
+            .map(|name| {
+                let c = theme_chrome(name).expect("a bundled theme has chrome");
+                format!(
+                    "{name}: bg={} fg={} gutter={} line={} sel={} find={}",
+                    hex(c.background),
+                    hex(c.foreground),
+                    hex(c.gutter_foreground),
+                    hex(c.line_highlight),
+                    hex(c.selection),
+                    hex(c.find_highlight),
+                )
+            })
+            .collect();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            format!("{}\n", chrome.join("\n")),
+            "Kanagawa Dragon: bg=#181616 fg=#c5c9c5 gutter=#625e5a line=#393836 sel=#223249 find=#2d4f67\n",
+            "Kanagawa Lotus: bg=#f2ecbc fg=#545464 gutter=#a09cac line=#e4d794 sel=#c9cbd1 find=#b5cbd2\n",
+            "Kanagawa Wave: bg=#1f1f28 fg=#dcd7ba gutter=#54546d line=#363646 sel=#223249 find=#2d4f67\n",
+            "wez: bg=#000000 fg=#c3c3c3 gutter=#ffa500 line=#2d2d54 sel=#5455cb find=#cc55cc\n",
+        );
+    }
+
+    #[test]
+    fn the_kanagawa_wave_theme_colors_rust_by_its_own_palette() {
+        // Kanagawa maps each syntax role to a named palette color, so a line of
+        // Rust shows the keyword violet, the type aqua, the string green and the
+        // number pink rather than falling back to plain foreground.
+        let highlighter = Highlighter::with_theme("Kanagawa Wave").unwrap();
+        let mut live = highlighter.live("rust");
+        live.update(&["let s: String = \"hi\".repeat(2);".to_string()]);
+        let rendered: String = live_spans(&live, 1)
+            .into_iter()
+            .flatten()
+            .map(|span| format!("{:?} {}\n", span.text, hex(Some(span.style.fg))))
+            .collect();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            rendered,
+            "\"let\" #957fb8\n",
+            "\" s\" #dcd7ba\n",
+            "\":\" #9cabca\n",
+            "\" \" #dcd7ba\n",
+            "\"String\" #7aa89f\n",
+            "\" \" #dcd7ba\n",
+            "\"=\" #c0a36e\n",
+            "\" \" #dcd7ba\n",
+            "\"\\\"\" #98bb6c\n",
+            "\"hi\" #98bb6c\n",
+            "\"\\\"\" #98bb6c\n",
+            "\".\" #9cabca\n",
+            "\"repeat\" #7e9cd8\n",
+            "\"(\" #9cabca\n",
+            "\"2\" #d27e99\n",
+            "\")\" #9cabca\n",
+            "\";\" #9cabca\n",
         );
     }
 
