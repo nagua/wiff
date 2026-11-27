@@ -1,7 +1,9 @@
 //! A git diff of a repository as a [`DiffSource`].
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -26,6 +28,51 @@ use crate::source::{
 /// holds most or all of its file, so highlighting and rebasing have more to work
 /// with while the diff stays the single artifact.
 const GIT_CONTEXT_LINES: u32 = 3000;
+
+/// Decode one path from git's NUL-separated `-z` output. A Unix path is
+/// arbitrary bytes, so the bytes are taken as they came; a Windows path has no
+/// such byte round-trip, and git emits UTF-8 there, so it is decoded as UTF-8.
+#[cfg(unix)]
+fn decode_path(bytes: &[u8]) -> Result<OsString> {
+    Ok(OsStr::from_bytes(bytes).to_owned())
+}
+
+/// Decode one path from git's NUL-separated `-z` output. See the Unix twin.
+#[cfg(windows)]
+fn decode_path(bytes: &[u8]) -> Result<OsString> {
+    let text = std::str::from_utf8(bytes).map_err(|source| {
+        Error::Repo(format!(
+            "git printed a file name that was not valid UTF-8: {source}"
+        ))
+    })?;
+    Ok(OsString::from(text))
+}
+
+/// Detach `command` from any controlling terminal before it runs.
+///
+/// git opens `/dev/tty` directly to prompt for credentials, which would hang us
+/// (and fight the TUI for the terminal); redirecting stdin to `/dev/null` is not
+/// enough on its own. Without a controlling terminal that open fails, so a diff
+/// needing credentials fails cleanly instead. `setsid(2)` is async-signal-safe,
+/// so it is safe to call in `pre_exec`.
+#[cfg(unix)]
+pub(super) fn detach_from_terminal(command: &mut Command) {
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Detach `command` from any controlling terminal before it runs. Windows has
+/// no controlling terminal to escape: git prompts there through the credential
+/// manager rather than by opening a terminal device, and `GIT_TERMINAL_PROMPT`
+/// (set for every invocation) already suppresses the terminal prompt.
+#[cfg(windows)]
+pub(super) fn detach_from_terminal(_command: &mut Command) {}
 
 /// The environment for a git subcommand: an alternate index file, and a
 /// writable scratch object directory paired with the repo's real objects as an
@@ -144,8 +191,8 @@ impl GitRepo {
             .stdout
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
-            .map(|path| OsStr::from_bytes(path).to_owned())
-            .collect();
+            .map(decode_path)
+            .collect::<Result<_>>()?;
         if untracked.is_empty() {
             return Ok(());
         }
@@ -174,12 +221,9 @@ impl GitRepo {
     /// `env` redirects git's index and object storage away from the repo's real
     /// ones when set.
     ///
-    /// git is started in a fresh session so it has no controlling terminal.
-    /// stdin on /dev/null is not enough on its own: git opens /dev/tty directly
-    /// to prompt for credentials, which would hang us (and fight the TUI for the
-    /// terminal). Without a controlling terminal that open fails, so a diff
-    /// needing credentials fails cleanly instead. setsid(2) is async-signal-safe,
-    /// so it is safe to call in pre_exec.
+    /// git is never allowed to prompt for credentials, which would hang us (and
+    /// fight the TUI for the terminal); a diff needing credentials fails cleanly
+    /// instead. See [`detach_from_terminal`] for how that is enforced.
     async fn git<I, S>(&self, args: I, env: GitEnv<'_>) -> Result<Output>
     where
         I: IntoIterator<Item = S>,
@@ -222,6 +266,10 @@ impl GitRepo {
         command.args(["-c", "diff.dstPrefix=b/"]);
         command.args(args);
         command.stdin(Stdio::null());
+        // Never prompt: an interactive credential prompt would hang a capture.
+        // On Unix this backstops detaching from the terminal below; on Windows,
+        // where there is no controlling terminal to escape, it is the mechanism.
+        command.env("GIT_TERMINAL_PROMPT", "0");
         if let Some(index) = env.index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -231,14 +279,7 @@ impl GitRepo {
         if let Some(alternate) = env.real_objects {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate);
         }
-        unsafe {
-            command.pre_exec(|| {
-                if nix::libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        detach_from_terminal(&mut command);
         let rendered: Vec<String> = args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())

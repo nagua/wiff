@@ -35,6 +35,7 @@ fancy-regex = "0.20"
 futures = "0.3"
 globset = "0.4"
 ignore = "0.4"
+libc = "0.2"
 nix = { version = "0.31", features = ["fs", "poll", "signal"] }
 nucleo-matcher = "0.3"
 octocrab = "0.54"

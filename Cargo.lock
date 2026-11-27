@@ -3887,7 +3887,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "directories",
- "nix 0.31.3",
+ "libc",
  "serde",
  "serde_json",
  "serde_plain",

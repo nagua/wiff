@@ -2,7 +2,6 @@
 //! operations for repositories managed by [jj](https://jj-vcs.github.io/jj/).
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -15,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::identity::ScmType;
 use crate::record::{ChangeId, RevisionId, ScmSource, SourceKind, TipRule};
 use crate::session_id::SessionId;
-use crate::source::git::GitRepo;
+use crate::source::git::{GitRepo, detach_from_terminal};
 use crate::source::{
     CapturedDiff, DiffSource, FetchSource, HeadBranch, Remote, ScmRepo, TrackingBranch,
 };
@@ -103,18 +102,14 @@ impl JjRepo {
             .arg("--no-pager")
             .args(args);
         command.stdin(Stdio::null());
-        unsafe {
-            // A new session starts without a controlling terminal. jj's
-            // credential prompt opens /dev/tty directly rather than using
-            // stdin/stdout, and that open fails immediately in a session
-            // lacking one, instead of the prompt waiting forever for input.
-            command.pre_exec(|| {
-                if nix::libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        // Never prompt: jj shells out to git for remote operations, and an
+        // interactive credential prompt there would hang a capture.
+        command.env("GIT_TERMINAL_PROMPT", "0");
+        // A new session starts without a controlling terminal. jj's
+        // credential prompt opens /dev/tty directly rather than using
+        // stdin/stdout, and that open fails immediately in a session
+        // lacking one, instead of the prompt waiting forever for input.
+        detach_from_terminal(&mut command);
         let rendered: Vec<String> = args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
