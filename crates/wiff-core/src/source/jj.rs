@@ -624,7 +624,11 @@ impl DiffSource for JjSource {
     }
 }
 
-#[cfg(test)]
+// Unix only for now: the Windows CI job does not install jj, and the helpers
+// below clear the environment down to HOME and PATH, which is not enough for
+// jj on Windows (it finds its config through USERPROFILE/APPDATA, and some
+// programs fail to start without SystemRoot).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::base_ruleset::BaseRuleset;
