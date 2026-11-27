@@ -178,6 +178,10 @@ declare_actions! {
         PageDownHalf @ Scope::REVIEW,
         /// Scroll up half a page
         PageUpHalf @ Scope::REVIEW,
+        /// Scroll down one line
+        ScrollLineDown @ Scope::REVIEW,
+        /// Scroll up one line
+        ScrollLineUp @ Scope::REVIEW,
         /// Jump to the top
         Top,
         /// Jump to the bottom
@@ -339,6 +343,8 @@ mod tests {
             vec![
                 Action::PageDownHalf,
                 Action::PageUpHalf,
+                Action::ScrollLineDown,
+                Action::ScrollLineUp,
                 Action::SubmitComment,
                 Action::DetachEditor,
             ]
@@ -358,6 +364,8 @@ mod tests {
             "  page_up = Scroll up one page\n",
             "  page_down_half = Scroll down half a page\n",
             "  page_up_half = Scroll up half a page\n",
+            "  scroll_line_down = Scroll down one line\n",
+            "  scroll_line_up = Scroll up one line\n",
             "  top = Jump to the top\n",
             "  bottom = Jump to the bottom\n",
             "  next_file = Next file\n",

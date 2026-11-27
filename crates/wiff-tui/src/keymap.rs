@@ -176,6 +176,8 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         ),
         (Action::PageDownHalf, vec![chord("ctrl-d")]),
         (Action::PageUpHalf, vec![chord("ctrl-u")]),
+        (Action::ScrollLineDown, vec![chord("ctrl-e")]),
+        (Action::ScrollLineUp, vec![chord("ctrl-y")]),
         (Action::Top, vec![chord("g"), chord("<"), chord("home")]),
         (Action::Bottom, vec![chord("G"), chord(">"), chord("end")]),
         (Action::NextFile, vec![chord(".")]),
@@ -253,11 +255,16 @@ mod tests {
         let review = |text: &str| map.resolve(&presses(text), Scope::REVIEW);
         wince::assert_eq!(review("ctrl-d"), Resolution::Action(Action::PageDownHalf));
         wince::assert_eq!(review("ctrl-u"), Resolution::Action(Action::PageUpHalf));
+        // ctrl-e and ctrl-y scroll by one line, as they do in vim.
+        wince::assert_eq!(review("ctrl-e"), Resolution::Action(Action::ScrollLineDown));
+        wince::assert_eq!(review("ctrl-y"), Resolution::Action(Action::ScrollLineUp));
         wince::assert_eq!(review("esc"), Resolution::Action(Action::CancelComment));
 
         let editor = |text: &str| map.resolve(&presses(text), Scope::EDITOR);
         wince::assert_eq!(editor("ctrl-d"), Resolution::Action(Action::SubmitComment));
         wince::assert_eq!(editor("ctrl-u"), Resolution::None);
+        wince::assert_eq!(editor("ctrl-e"), Resolution::None);
+        wince::assert_eq!(editor("ctrl-y"), Resolution::None);
         wince::assert_eq!(editor("esc"), Resolution::Action(Action::CancelComment));
     }
 

@@ -1084,6 +1084,8 @@ impl App {
             Action::PageUp => self.page_up(),
             Action::PageDownHalf => self.page_down_half(),
             Action::PageUpHalf => self.page_up_half(),
+            Action::ScrollLineDown => self.scroll_line_down(),
+            Action::ScrollLineUp => self.scroll_line_up(),
             Action::Top => self.move_to(0),
             Action::Bottom => self.move_to(self.last_view()),
             Action::NextFile => self.jump_forward(Landmark::File),
@@ -1142,6 +1144,8 @@ impl App {
                 | Action::PageUp
                 | Action::PageDownHalf
                 | Action::PageUpHalf
+                | Action::ScrollLineDown
+                | Action::ScrollLineUp
                 | Action::Top
                 | Action::Bottom
                 | Action::NextFile
@@ -3831,6 +3835,22 @@ impl App {
         self.scroll_up_by(self.half_page());
     }
 
+    /// Scroll the viewport down one line without moving the cursor, as vim's
+    /// `ctrl-e` does. The cursor is pulled back into view if the scroll pushes
+    /// it past the top edge.
+    fn scroll_line_down(&mut self) {
+        self.top = (self.top + 1).min(self.max_top());
+        self.clamp_cursor_visible();
+    }
+
+    /// Scroll the viewport up one line without moving the cursor, as vim's
+    /// `ctrl-y` does. The cursor is pulled back into view if the scroll pushes
+    /// it past the bottom edge.
+    fn scroll_line_up(&mut self) {
+        self.top = self.top.saturating_sub(1);
+        self.clamp_cursor_visible();
+    }
+
     /// Scroll the viewport down by `step` rows, moving the cursor with it and
     /// stopping once the last row has reached the screen.
     fn scroll_down_by(&mut self, step: usize) {
@@ -4003,6 +4023,8 @@ fn is_navigation(action: Action) -> bool {
             | Action::PageUp
             | Action::PageDownHalf
             | Action::PageUpHalf
+            | Action::ScrollLineDown
+            | Action::ScrollLineUp
             | Action::Top
             | Action::Bottom
             | Action::NextFile
@@ -5957,6 +5979,34 @@ mod tests {
         );
         wince::assert_eq!(cursor, 2);
         wince::assert_eq!(top, 1);
+    }
+
+    #[test]
+    fn ctrl_e_and_ctrl_y_scroll_one_line_and_leave_the_cursor_in_place() {
+        // A line scroll moves only the viewport: a cursor still on screen stays
+        // on its row.
+        let (cursor, top, _) = after(4, &[Action::LineDown, Action::ScrollLineDown]);
+        wince::assert_eq!((cursor, top), (1, 1));
+
+        // A cursor the scroll pushes off the top edge is pulled down with it.
+        let (cursor, top, _) = after(4, &[Action::ScrollLineDown]);
+        wince::assert_eq!((cursor, top), (1, 1));
+
+        // Scrolling down stops once the last row has reached the screen.
+        let (cursor, top, _) = after(4, &[Action::ScrollLineDown; 6]);
+        wince::assert_eq!((cursor, top), (3, 3));
+
+        // Scrolling up leaves a visible cursor alone, then pulls it up once the
+        // viewport would leave it below the bottom edge.
+        let down = [Action::PageDownHalf, Action::PageDownHalf];
+        let (cursor, top, _) = after(4, &[&down[..], &[Action::ScrollLineUp]].concat());
+        wince::assert_eq!((cursor, top), (4, 2));
+        let (cursor, top, _) = after(4, &[&down[..], &[Action::ScrollLineUp; 3]].concat());
+        wince::assert_eq!((cursor, top), (3, 0));
+
+        // Neither scroll goes past the top of the document.
+        let (cursor, top, _) = after(4, &[Action::ScrollLineUp]);
+        wince::assert_eq!((cursor, top), (0, 0));
     }
 
     #[test]
