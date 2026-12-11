@@ -19,6 +19,9 @@ make fmt          # Format all code (cargo +nightly fmt)
 
  - to rustfmt directly use `cargo +nightly fmt`
  - to run tests directly use `cargo nextest run` as it is faster than cargo test.
+ - `nix develop` provides `cargo-nextest` and the jj version CI uses (pinned in
+   `flake.nix`), which the jj backend tests need; the Rust toolchain itself
+   comes from rustup via `rust-toolchain.toml`.
  - `make lint` promotes clippy warnings to errors. Every checkpoint must be
    clippy-clean: never leave or ignore a warning, even a pre-existing one. If a
    warning is genuinely not worth fixing, suppress it deliberately with a
