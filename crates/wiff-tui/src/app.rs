@@ -39,11 +39,15 @@ use crate::picker::{Picker, PickerColors, PickerRow, PreviewRollback, RowSpan};
 use crate::render::{
     BoxId, COLUMN_DIVIDER, DEFAULT_SIDE_BY_SIDE_MIN_WIDTH, DiffMode, Document, LayoutMode,
     RAIL_TEE, RailCell, RowKind, ViewLayout, color, column_bounds, column_gutter_width,
-    divider_column, rail_column, rail_column_unified,
+    divider_column, gutter_width, rail_column, rail_column_unified,
 };
 use crate::review::{CommentSync, Review};
 use crate::search::{Direction, Matcher, Search, SearchInput};
 use crate::theme::{Theme, legible_over};
+
+/// How many columns one horizontal scroll moves clipped content: enough that
+/// reaching the end of a long line takes a few presses rather than dozens.
+const HORIZONTAL_SCROLL_STEP: isize = 8;
 
 /// The result of feeding an [`Action`] to the [`App`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,8 +204,11 @@ enum SpotPlace {
     /// A comment box, returned to by identity wherever its header now renders,
     /// or the file's header when the comment is gone.
     Comment(BoxId),
-    /// A structural row -- a file or hunk header, or the review summary -- with
-    /// no finer anchor than the file header.
+    /// A hunk header, returned to by the hunk's index within its file, or the
+    /// file's header when the file no longer has that many hunks.
+    Hunk(usize),
+    /// A structural row -- a file header or the review summary -- with no
+    /// finer anchor than the file header.
     Header,
 }
 
@@ -608,6 +615,10 @@ pub struct App {
     /// Whether diff content lines wrap to the viewport width rather than being
     /// clipped at the edge, toggled by [`Action::ToggleWrap`].
     wrap: bool,
+    /// How many leading columns of each clipped content line are scrolled out
+    /// of view to the left, moved by [`Action::ScrollLeft`] and
+    /// [`Action::ScrollRight`]. Only takes effect while `wrap` is off.
+    scroll_x: usize,
     /// Whether the gutter shows line numbers, toggled by
     /// [`Action::ToggleLineNumbers`].
     show_line_numbers: bool,
@@ -709,6 +720,7 @@ impl App {
             height,
             width: 0,
             wrap: false,
+            scroll_x: 0,
             show_line_numbers: true,
             diff_mode: DiffMode::default(),
             side_by_side_min_width: DEFAULT_SIDE_BY_SIDE_MIN_WIDTH,
@@ -973,6 +985,7 @@ impl App {
                 .diff_mode
                 .resolve(self.width, self.side_by_side_min_width),
             show_line_numbers: self.show_line_numbers,
+            scroll_x: if self.wrap { 0 } else { self.scroll_x },
         }
     }
 
@@ -984,13 +997,23 @@ impl App {
             return;
         }
         let spot = self.cursor_spot();
-        let document = self
-            .review
-            .as_ref()
-            .expect("review present")
-            .document(self.layout());
+        let review = self.review.as_ref().expect("review present");
+        let mut document = review.document(self.layout());
+        // A wider view or a different layout can leave less to scroll than the
+        // view is scrolled by; pull back so the widest line's end meets the
+        // right edge rather than the view scrolling past every line.
+        if self.scroll_x > document.overflow {
+            self.scroll_x = document.overflow;
+            document = review.document(self.layout());
+        }
+        let screen_row = self.cursor.saturating_sub(self.top);
         self.adopt_document(document);
         self.restore_spot(spot);
+        // Keep the cursor's line on the screen row it sat on, so a reflow that
+        // adds or drops rows above it, such as wrapping long lines, does not
+        // slide it up or down the screen.
+        self.top = self.cursor.saturating_sub(screen_row).min(self.max_top());
+        self.scroll_into_view();
     }
 
     /// Swap in a freshly rendered `document`, keeping each fold's collapse state
@@ -1017,6 +1040,29 @@ impl App {
         }
         self.wrap = !self.wrap;
         self.reflow();
+        Update::Handled
+    }
+
+    /// Scroll clipped content `step` columns right, or left when `step` is
+    /// negative, stopping at the start of the lines and where the widest line's
+    /// end meets the right edge. Wrapped content already fits the width, so
+    /// there is nothing to scroll. Passes through when no review is being
+    /// edited.
+    fn scroll_horizontally(&mut self, action: Action, step: isize) -> Update {
+        if self.review.is_none() {
+            return Update::Passed(action);
+        }
+        if self.wrap {
+            return Update::Handled;
+        }
+        let target = self
+            .scroll_x
+            .saturating_add_signed(step)
+            .min(self.document.overflow);
+        if target != self.scroll_x {
+            self.scroll_x = target;
+            self.reflow();
+        }
         Update::Handled
     }
 
@@ -1067,12 +1113,17 @@ impl App {
         self.active_search = None;
         self.search_note = None;
         // Movement extends a live selection; other actions abandon it, except
-        // the ones that start, consume, or cancel it below.
+        // the ones that start, consume, or cancel it below, and a horizontal
+        // scroll, which moves no row.
         let extends = Self::extends_selection(action);
         if !(extends
             || matches!(
                 action,
-                Action::SelectLines | Action::AddComment | Action::CancelComment
+                Action::SelectLines
+                    | Action::AddComment
+                    | Action::CancelComment
+                    | Action::ScrollLeft
+                    | Action::ScrollRight
             ))
         {
             self.selection = None;
@@ -1086,6 +1137,12 @@ impl App {
             Action::PageUpHalf => self.page_up_half(),
             Action::ScrollLineDown => self.scroll_line_down(),
             Action::ScrollLineUp => self.scroll_line_up(),
+            Action::ScrollLeft => {
+                return self.scroll_horizontally(action, -HORIZONTAL_SCROLL_STEP);
+            }
+            Action::ScrollRight => {
+                return self.scroll_horizontally(action, HORIZONTAL_SCROLL_STEP);
+            }
             Action::Top => self.move_to(0),
             Action::Bottom => self.move_to(self.last_view()),
             Action::NextFile => self.jump_forward(Landmark::File),
@@ -3166,16 +3223,22 @@ impl App {
     /// marker, which has no row kind, returns to its file's header; a
     /// review-level row belongs to no file, so its spot has no file path.
     fn cursor_spot(&self) -> Option<CursorSpot> {
-        let place = match self.kind_at(self.cursor) {
-            Some(kind) if kind.content_addr().is_some() => {
+        // A fold marker stands in for the rows it hides, so it is named by its
+        // first hidden row; returning there lands back on the marker while the
+        // fold stays collapsed.
+        let kind = match *self.view.get(self.cursor)? {
+            ViewRow::Row(row) => &self.document.rows[row].kind,
+            ViewRow::Fold(fold) => &self.document.rows[self.document.folds[fold].start].kind,
+        };
+        let place = match kind {
+            kind if kind.content_addr().is_some() => {
                 let (side, lineno) = kind.content_addr()?;
                 SpotPlace::Line(side, lineno)
             }
-            Some(
-                RowKind::CommentHeader { id }
-                | RowKind::CommentBody { id }
-                | RowKind::CommentBottom { id },
-            ) => SpotPlace::Comment(*id),
+            RowKind::CommentHeader { id }
+            | RowKind::CommentBody { id }
+            | RowKind::CommentBottom { id } => SpotPlace::Comment(*id),
+            RowKind::HunkHeader { hunk } => SpotPlace::Hunk(*hunk),
             _ => SpotPlace::Header,
         };
         let file = self
@@ -3209,6 +3272,15 @@ impl App {
             .files
             .iter()
             .position(|f| Some(f) == spot.file.as_ref())?;
+        if let SpotPlace::Hunk(hunk) = spot.place
+            && let Some(row) = self
+                .document
+                .rows
+                .iter()
+                .position(|meta| meta.file == file && meta.kind == RowKind::HunkHeader { hunk })
+        {
+            return Some(row);
+        }
         let line = match spot.place {
             SpotPlace::Line(side, lineno) => Some((side, lineno)),
             _ => None,
@@ -3330,7 +3402,47 @@ impl App {
             spans.extend(right.spans);
             return Line::from(spans);
         }
+        if self.document.rows[row].kind.is_content() {
+            return self.wash_scrolled(line, &self.document.text[row], matcher);
+        }
         self.wash_run(line, &self.document.text[row], matcher)
+    }
+
+    /// Wash the search-match background over each occurrence of `matcher` in a
+    /// unified content row, whose plain `text` is the whole line while `line`
+    /// may show it scrolled, its leading columns dropped past the gutter. A
+    /// match straddling the left edge washes only its visible part. A row drawn
+    /// unscrolled, such as a rendered one, washes as any other run.
+    fn wash_scrolled(&self, line: Line<'static>, text: &str, matcher: &Matcher) -> Line<'static> {
+        let content: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let skip = self.layout().scroll_x;
+        if skip == 0 || content.contains(text) {
+            return self.wash_run(line, text, matcher);
+        }
+        let skipped = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
+        let gutter = gutter_width(self.document.show_line_numbers);
+        let after_gutter = content
+            .char_indices()
+            .nth(gutter)
+            .map_or(content.len(), |(i, _)| i);
+        let Some(found) = content[after_gutter..].find(&text[skipped..]) else {
+            return line;
+        };
+        let base = after_gutter + found;
+        let ranges: Vec<Range<usize>> = matcher
+            .ranges(text)
+            .into_iter()
+            .filter(|range| range.end > skipped)
+            .map(|range| base + range.start.max(skipped) - skipped..base + range.end - skipped)
+            .collect();
+        if ranges.is_empty() {
+            return line;
+        }
+        highlight_spans(line, &ranges, self.search_match_bg, self.background)
     }
 
     /// Wash the search-match background over each occurrence of `matcher` in
@@ -4025,6 +4137,8 @@ fn is_navigation(action: Action) -> bool {
             | Action::PageUpHalf
             | Action::ScrollLineDown
             | Action::ScrollLineUp
+            | Action::ScrollLeft
+            | Action::ScrollRight
             | Action::Top
             | Action::Bottom
             | Action::NextFile
@@ -4994,6 +5108,283 @@ mod tests {
             "<#c0c5ce|-|b>modified  src/lib.rs\n",
             "<#96b5b4|-|->@@ -1,1 +1,1 @@\n",
             "<#9ea1a9|#414a4a|->        1 + <#cbb0c6|#414a4a|->let<#c0c5ce|#414a4a|-> y <#c0c5ce|#414a4a|->=<#c0c5ce|#414a4a|-> <#deab9b|#414a4a|->2<#c0c5ce|#414a4a|->;<-|#414a4a|->                  \n",
+        );
+    }
+
+    /// A review of one plain-text file whose single added line is wider than the
+    /// content column of a [`TEST_WIDTH`] view, for scrolling it sideways.
+    fn wide_line_review() -> Review {
+        let diff = Diff {
+            files: vec![file(
+                "notes.txt",
+                FileStatus::Modified,
+                &[
+                    (LineKind::Context, "short", 1),
+                    (
+                        LineKind::Added,
+                        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+                        2,
+                    ),
+                ],
+            )],
+        };
+        Review::new(
+            DiffView::new(theme()).unwrap(),
+            diff,
+            Author {
+                name: "wez".to_string(),
+                kind: AuthorKind::Human,
+            },
+            0,
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn scrolling_sideways_shifts_clipped_content_past_the_gutter() {
+        // The added line runs 46 columns into a 28-column content area, so it
+        // overflows by 18. Each scroll right drops 8 more leading columns while
+        // the gutter stays put, the last stopping where the line's end meets
+        // the right edge; scrolling left walks back to the start and no further.
+        let mut app =
+            App::reviewing(wide_line_review(), 12, &theme()).with_diff_mode(DiffMode::Unified, 0);
+        app.set_width(TEST_WIDTH);
+        app.update(Action::ScrollRight);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, TEST_WIDTH),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1    1\n",
+            "        2 + 89abcdefghijklmnopqrstuvwxyzABCDEFGHIJ\n",
+        );
+
+        app.update(Action::ScrollRight);
+        app.update(Action::ScrollRight);
+        app.update(Action::ScrollRight);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, TEST_WIDTH),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1    1\n",
+            "        2 + ijklmnopqrstuvwxyzABCDEFGHIJ\n",
+        );
+
+        app.update(Action::ScrollLeft);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, TEST_WIDTH),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1    1\n",
+            "        2 + abcdefghijklmnopqrstuvwxyzABCDEFGHIJ\n",
+        );
+
+        app.update(Action::ScrollLeft);
+        app.update(Action::ScrollLeft);
+        app.update(Action::ScrollLeft);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, TEST_WIDTH),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1    1   short\n",
+            "        2 + 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ\n",
+        );
+    }
+
+    /// `app`'s screen at `width` with the cursor row marked by a leading `>`,
+    /// so a test sees both which line the cursor is on and where on screen it
+    /// sits.
+    fn plain_with_cursor(app: &App, width: usize) -> String {
+        plain(app, width)
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                let mark = if app.top() + i == app.cursor() {
+                    '>'
+                } else {
+                    ' '
+                };
+                format!("{mark}{line}\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn toggling_wrap_keeps_the_cursor_on_its_line_where_it_sat_on_screen() {
+        // Every line wraps to two rows, so wrapping doubles the rows above the
+        // cursor. The cursor stays on the same line and on the same screen row,
+        // rather than the view keeping its old top row index and the line
+        // jumping down the screen.
+        let lines: Vec<(LineKind, String, u32)> = (1..=20)
+            .map(|n| {
+                (
+                    LineKind::Added,
+                    format!("line {n:02} alpha beta gamma delta"),
+                    n,
+                )
+            })
+            .collect();
+        let lines: Vec<(LineKind, &str, u32)> = lines
+            .iter()
+            .map(|(kind, text, n)| (*kind, text.as_str(), *n))
+            .collect();
+        let diff = Diff {
+            files: vec![file("notes.txt", FileStatus::Added, &lines)],
+        };
+        let review = Review::new(
+            DiffView::new(theme()).unwrap(),
+            diff,
+            Author {
+                name: "wez".to_string(),
+                kind: AuthorKind::Human,
+            },
+            0,
+            Vec::new(),
+            None,
+        );
+        let mut app = App::reviewing(review, 9, &theme()).with_diff_mode(DiffMode::Unified, 0);
+        app.set_width(TEST_WIDTH);
+        app.set_height(9);
+        // Walk down, then scroll the view under the cursor until it rests at
+        // the top margin, high on the screen.
+        for _ in 0..6 {
+            app.update(Action::LineDown);
+        }
+        for _ in 0..2 {
+            app.update(Action::ScrollLineDown);
+        }
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            "         5 + line 05 alpha beta gamma delta\n",
+            "         6 + line 06 alpha beta gamma delta\n",
+            "         7 + line 07 alpha beta gamma delta\n",
+            ">        8 + line 08 alpha beta gamma delta\n",
+            "         9 + line 09 alpha beta gamma delta\n",
+            "        10 + line 10 alpha beta gamma delta\n",
+            "        11 + line 11 alpha beta gamma delta\n",
+            "        12 + line 12 alpha beta gamma delta\n",
+            "        13 + line 13 alpha beta gamma delta\n",
+        );
+
+        app.update(Action::ToggleWrap);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            "             delta\n",
+            "         7 + line 07 alpha beta gamma\n",
+            "             delta\n",
+            ">        8 + line 08 alpha beta gamma\n",
+            "             delta\n",
+            "         9 + line 09 alpha beta gamma\n",
+            "             delta\n",
+            "        10 + line 10 alpha beta gamma\n",
+            "             delta\n",
+        );
+
+        app.update(Action::ToggleWrap);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            "         5 + line 05 alpha beta gamma delta\n",
+            "         6 + line 06 alpha beta gamma delta\n",
+            "         7 + line 07 alpha beta gamma delta\n",
+            ">        8 + line 08 alpha beta gamma delta\n",
+            "         9 + line 09 alpha beta gamma delta\n",
+            "        10 + line 10 alpha beta gamma delta\n",
+            "        11 + line 11 alpha beta gamma delta\n",
+            "        12 + line 12 alpha beta gamma delta\n",
+            "        13 + line 13 alpha beta gamma delta\n",
+        );
+    }
+
+    #[test]
+    fn toggling_wrap_keeps_the_cursor_on_a_hunk_header() {
+        // A hunk header has no line to return to, but the reflow still lands
+        // on it rather than falling back to the file header above.
+        let mut app =
+            App::reviewing(wide_line_review(), 12, &theme()).with_diff_mode(DiffMode::Unified, 0);
+        app.set_width(TEST_WIDTH);
+        app.update(Action::Top);
+        app.update(Action::NextHunk);
+        app.update(Action::ToggleWrap);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            " Review [press c here to draft the review comment] [press e to write the description]\n",
+            " modified  notes.txt\n",
+            ">@@ -1,2 +1,2 @@\n",
+            "    1    1   short\n",
+            "         2 + 0123456789abcdefghijklmnopqr\n",
+            "             stuvwxyzABCDEFGHIJ\n",
+        );
+    }
+
+    #[test]
+    fn scrolling_sideways_does_nothing_while_content_wraps() {
+        // Wrapped content already fits the width, so a scroll leaves it whole.
+        let mut app = App::reviewing(wide_line_review(), 12, &theme())
+            .with_diff_mode(DiffMode::Unified, 0)
+            .with_wrap_content(true);
+        app.set_width(TEST_WIDTH);
+        wince::assert_eq!(app.update(Action::ScrollRight), Update::Handled);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, TEST_WIDTH),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1    1   short\n",
+            "        2 + 0123456789abcdefghijklmnopqr\n",
+            "            stuvwxyzABCDEFGHIJ\n",
+        );
+    }
+
+    #[test]
+    fn scrolling_sideways_shifts_both_side_by_side_columns_together() {
+        // Each column keeps its own gutter and clips to its own width, and both
+        // drop the same scrolled-out leading columns.
+        let mut app = App::reviewing(wide_line_review(), 12, &theme())
+            .with_diff_mode(DiffMode::SideBySide, 0);
+        app.set_width(60);
+        app.update(Action::ScrollRight);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain(&app, 60),
+            "Review [press c here to draft the review comment] [press e to write the description]\n",
+            "modified  notes.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            "   1                         │   1\n",
+            "                             │   2 + 89abcdefghijklmnopqrstu\n",
+        );
+    }
+
+    #[test]
+    fn a_search_match_on_a_scrolled_line_highlights_where_it_shows() {
+        // The match sits past the scrolled-out columns, so its wash lands on
+        // the shifted text rather than where it would fall unscrolled. The
+        // lowercase pattern matches either case, so `CDEF` washes too.
+        let mut app =
+            App::reviewing(wide_line_review(), 12, &theme()).with_diff_mode(DiffMode::Unified, 0);
+        app.set_width(TEST_WIDTH);
+        app.update(Action::ScrollRight);
+        search_for(&mut app, Action::SearchForward, "cdef");
+        #[rustfmt::skip]
+        wince::snapshot_display!(
+            dump(&app.visible(TEST_WIDTH)),
+            "<#ebcb8b|#4f5b66|b>Review<#adb0b5|#4f5b66|-> [press c here to draft the review comment]<#adb0b5|#4f5b66|-> [press e to write the description]\n",
+            "<#c0c5ce|-|b>modified  notes.txt\n",
+            "<#96b5b4|-|->@@ -1,2 +1,2 @@\n",
+            "<#7d828c|-|->   1    1   \n",
+            "<#f5f6f6|#65737e|->        2 + <#f6f6f8|#65737e|->89ab<#f6f6f8|#686255|->cdef<#f6f6f8|#65737e|->ghijklmnopqrstuvwxyzAB<#f6f6f8|#686255|->CDEF<#f6f6f8|#65737e|->GHIJ\n",
         );
     }
 
@@ -8497,10 +8888,11 @@ mod tests {
     }
 
     #[test]
-    fn reloading_with_the_cursor_on_a_fold_marker_returns_it_to_the_file() {
-        // A collapsed fold marker has no row kind of its own. When a concurrent
-        // reload rebuilds the document, the cursor must return to the fold's
-        // file rather than snapping to the top of the document.
+    fn reloading_with_the_cursor_on_a_fold_marker_returns_it_to_the_marker() {
+        // A collapsed fold marker has no row kind of its own, so the cursor's
+        // spot is named by the first row it hides. When a concurrent reload
+        // rebuilds the document, the cursor returns to the marker rather than
+        // snapping to the file header or the top of the document.
         let mut lines: Vec<(LineKind, String, u32)> = (1..=20)
             .map(|n| (LineKind::Context, format!("ctx{n:02}"), n))
             .collect();
@@ -8527,7 +8919,6 @@ mod tests {
         // fold marker sits two rows below that, past the hunk header.
         app.update(Action::Top);
         app.update(Action::NextFile);
-        let file_header = app.cursor();
         app.update(Action::LineDown);
         app.update(Action::LineDown);
         #[rustfmt::skip]
@@ -8544,9 +8935,20 @@ mod tests {
         );
 
         // A concurrent reload with the same comments rebuilds the document in
-        // place, returning the cursor to the file header rather than to row 0.
+        // place, returning the cursor to the fold marker it sat on.
         app.reload_comments(Vec::new(), None);
-        wince::assert_eq!(app.cursor(), file_header);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            " Review [press c here to draft the review comment] [press e to write the description]\n",
+            " modified  notes.txt\n",
+            " @@ -1,21 +1,21 @@\n",
+            ">          ▸ [17 unchanged lines]  ctx17\n",
+            "   18   18   ctx18\n",
+            "   19   19   ctx19\n",
+            "   20   20   ctx20\n",
+            "        21 + change!\n",
+        );
     }
 
     #[test]

@@ -182,6 +182,12 @@ declare_actions! {
         ScrollLineDown @ Scope::REVIEW,
         /// Scroll up one line
         ScrollLineUp @ Scope::REVIEW,
+        // Horizontal scrolling only moves the view while lines are clipped;
+        // wrapped content already fits the width.
+        /// Scroll left
+        ScrollLeft,
+        /// Scroll right
+        ScrollRight,
         /// Jump to the top
         Top,
         /// Jump to the bottom
@@ -366,6 +372,8 @@ mod tests {
             "  page_up_half = Scroll up half a page\n",
             "  scroll_line_down = Scroll down one line\n",
             "  scroll_line_up = Scroll up one line\n",
+            "  scroll_left = Scroll left\n",
+            "  scroll_right = Scroll right\n",
             "  top = Jump to the top\n",
             "  bottom = Jump to the bottom\n",
             "  next_file = Next file\n",

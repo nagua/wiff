@@ -178,6 +178,8 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         (Action::PageUpHalf, vec![chord("ctrl-u")]),
         (Action::ScrollLineDown, vec![chord("ctrl-e")]),
         (Action::ScrollLineUp, vec![chord("ctrl-y")]),
+        (Action::ScrollLeft, vec![chord("h"), chord("left")]),
+        (Action::ScrollRight, vec![chord("l"), chord("right")]),
         (Action::Top, vec![chord("g"), chord("<"), chord("home")]),
         (Action::Bottom, vec![chord("G"), chord(">"), chord("end")]),
         (Action::NextFile, vec![chord(".")]),
@@ -220,7 +222,7 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         (Action::CompareVersions, vec![chord("V")]),
         (Action::OpenInEditor, vec![chord("o")]),
         (Action::Suspend, vec![chord("ctrl-z")]),
-        (Action::Help, vec![chord("h")]),
+        (Action::Help, vec![chord("f1")]),
         (Action::Quit, vec![chord("q")]),
     ]
     .into_iter()
@@ -258,6 +260,10 @@ mod tests {
         // ctrl-e and ctrl-y scroll by one line, as they do in vim.
         wince::assert_eq!(review("ctrl-e"), Resolution::Action(Action::ScrollLineDown));
         wince::assert_eq!(review("ctrl-y"), Resolution::Action(Action::ScrollLineUp));
+        // h and l scroll sideways, as in vim, which moves help off h.
+        wince::assert_eq!(review("h"), Resolution::Action(Action::ScrollLeft));
+        wince::assert_eq!(review("l"), Resolution::Action(Action::ScrollRight));
+        wince::assert_eq!(review("f1"), Resolution::Action(Action::Help));
         wince::assert_eq!(review("esc"), Resolution::Action(Action::CancelComment));
 
         let editor = |text: &str| map.resolve(&presses(text), Scope::EDITOR);

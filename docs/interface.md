@@ -3,12 +3,14 @@
 Every review opens in the same terminal UI, whatever its source. It scrolls like
 `less`, with review actions layered on top. This page describes moving around,
 switching the diff layout, and annotating; for the full list of keys and how to
-rebind them, see [Key bindings](keybindings.md). Press `h` while browsing the
+rebind them, see [Key bindings](keybindings.md). Press `f1` while browsing the
 review for the in-app help overlay.
 
 ## Navigation
 
-- `j` / `k` or the arrow keys scroll a line; `space` / `b` page.
+- `j` / `k` or the up and down arrows scroll a line; `space` / `b` page.
+- `h` / `l` or the left and right arrows scroll sideways when line wrapping is
+  off, so a clipped line can be read to its end.
 - `g` / `G` jump to the top (the review summary) or the bottom.
 - `,` / `.` move to the previous/next file, `[` / `]` to the previous/next hunk,
   and `{` / `}` to the previous/next comment.

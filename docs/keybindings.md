@@ -5,7 +5,7 @@ use in the `[keymap]` section of the config file to rebind that action; see
 [Configuration](configuration.md#keybindings). To start from a clean slate, set
 `disable_default_keymap`.
 
-Pressing `h` in the TUI shows your effective bindings, including any you have
+Pressing `f1` in the TUI shows your effective bindings, including any you have
 rebound.
 
 A binding may be a single key (`j`), a modified key (`ctrl-f`, `shift-tab`), or
@@ -23,6 +23,8 @@ a sequence pressed in turn (`g g`).
 | `ctrl-u` | Scroll up half a page | `page_up_half` |
 | `ctrl-e` | Scroll down one line | `scroll_line_down` |
 | `ctrl-y` | Scroll up one line | `scroll_line_up` |
+| `h`, `left` | Scroll left | `scroll_left` |
+| `l`, `right` | Scroll right | `scroll_right` |
 | `g`, `<`, `home` | Jump to the top | `top` |
 | `G`, `>`, `end` | Jump to the bottom | `bottom` |
 | `.` | Next file | `next_file` |
@@ -96,7 +98,7 @@ These keys act only while the comment editor is open.
 | `A` | Add a file to the review | `add_file` |
 | `V` | Compare against an earlier version | `compare_versions` |
 | `ctrl-z` | Suspend to the shell | `suspend` |
-| `h` | Show the help overlay | `help` |
+| `f1` | Show the help overlay | `help` |
 | `q` | Quit | `quit` |
 | (unbound) | Quit and keep the session | `quit_keep` |
 | (unbound) | Quit and remove the session | `quit_remove` |

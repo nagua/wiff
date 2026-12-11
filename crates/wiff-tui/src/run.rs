@@ -926,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn pressing_h_opens_the_help_overlay_centered_over_the_view() {
+    fn the_help_action_opens_the_help_overlay_centered_over_the_view() {
         let diff = Diff {
             files: vec![file(
                 "src/lib.rs",
@@ -956,8 +956,8 @@ mod tests {
             " │  ctrl-u                   Scroll up half a page                  ║ \n",
             " │  ctrl-e                   Scroll down one line                   ║ \n",
             " │  ctrl-y                   Scroll up one line                     ║ \n",
-            " │  g, <, home               Jump to the top                        ║ \n",
-            " │  G, >, end                Jump to the bottom                     ║ \n",
+            " │  h, left                  Scroll left                            ║ \n",
+            " │  l, right                 Scroll right                           ║ \n",
             " │                                                                  │ \n",
             " │any key to close                                                  │ \n",
             " └──────────────────────────────────────────────────────────────────┘ \n",

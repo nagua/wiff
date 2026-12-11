@@ -200,6 +200,10 @@ pub struct Document {
     pub mode: LayoutMode,
     /// Whether the document was rendered with line numbers shown in the gutter.
     pub show_line_numbers: bool,
+    /// How many columns the widest unwrapped content line runs past the edge of
+    /// its content area, which bounds how far the view scrolls right. Zero when
+    /// content wraps or every line fits.
+    pub overflow: usize,
 }
 
 /// The per-column visible text of a side-by-side content row.
@@ -297,6 +301,10 @@ pub struct ViewLayout {
     pub mode: LayoutMode,
     /// Whether the gutter shows line numbers.
     pub show_line_numbers: bool,
+    /// How many leading columns of each diff content line are scrolled out of
+    /// view to the left. Applies only while content is clipped rather than
+    /// wrapped, and leaves the gutter in place.
+    pub scroll_x: usize,
 }
 
 impl Default for ViewLayout {
@@ -306,8 +314,32 @@ impl Default for ViewLayout {
             wrap_content: false,
             mode: LayoutMode::default(),
             show_line_numbers: true,
+            scroll_x: 0,
         }
     }
+}
+
+impl ViewLayout {
+    /// How diff content that may not fit fits a content area: wrapped to
+    /// `content_width` columns when wrapping is on and there is room, otherwise
+    /// clipped after skipping the scrolled-out columns.
+    fn fit(self, content_width: usize) -> ContentFit {
+        if self.wrap_content && content_width > 0 {
+            ContentFit::Wrap(content_width)
+        } else {
+            ContentFit::Scroll(self.scroll_x)
+        }
+    }
+}
+
+/// How a diff content line is fitted to its content area.
+#[derive(Clone, Copy)]
+enum ContentFit {
+    /// Break the content into rows this many columns wide.
+    Wrap(usize),
+    /// Keep the content on one row, dropping this many leading columns that are
+    /// scrolled out of view to the left.
+    Scroll(usize),
 }
 
 /// The width of each side-by-side column, derived from a total view width.
@@ -559,6 +591,12 @@ impl Document {
         if let Some(slot) = self.row_columns.last_mut() {
             *slot = Some(columns);
         }
+    }
+
+    /// Widen the recorded overflow to cover an unwrapped content line `len`
+    /// columns long shown in a content area `width` columns wide.
+    fn note_overflow(&mut self, len: usize, width: usize) {
+        self.overflow = self.overflow.max(len.saturating_sub(width));
     }
 }
 
@@ -905,6 +943,7 @@ impl DiffView {
                 .collect(),
             mode: layout.mode,
             show_line_numbers: layout.show_line_numbers,
+            overflow: 0,
         };
         let placement = Placement::new(diff, comments, origins);
         if review_row {
@@ -1171,12 +1210,8 @@ impl DiffView {
         first_row: &mut HashMap<(Side, u32), usize>,
     ) {
         let width = e.layout.width;
-        let gutter = gutter_width(e.layout.show_line_numbers);
-        let content_wrap = if e.layout.wrap_content && width > gutter {
-            Some(width - gutter)
-        } else {
-            None
-        };
+        let content_width = width.saturating_sub(gutter_width(e.layout.show_line_numbers));
+        let fit = e.layout.fit(content_width);
         for (line_index, (line, ranges)) in e.hunk.lines.iter().zip(e.emphasis).enumerate() {
             let (side, lineno, highlighted) = match line.kind {
                 LineKind::Removed => (
@@ -1216,11 +1251,16 @@ impl DiffView {
             if let Some(n) = lineno {
                 first_row.entry((side, n.get())).or_insert(doc.rows.len());
             }
+            if let ContentFit::Scroll(_) = fit
+                && width > 0
+            {
+                doc.note_overflow(line.text.chars().count(), content_width);
+            }
             let (fill, rows) = self.content_rows(
                 line,
                 highlighted,
                 ranges,
-                content_wrap,
+                fit,
                 e.fold_marks[line_index],
                 e.layout.show_line_numbers,
             );
@@ -1364,7 +1404,6 @@ impl DiffView {
         first_row: &mut HashMap<(Side, u32), usize>,
     ) {
         let geo = ColumnGeometry::split(e.layout.width);
-        let wrap = e.layout.wrap_content;
         let divider = Span::styled(
             COLUMN_DIVIDER.to_string(),
             Style::default().fg(color(self.theme.gutter_fg)),
@@ -1373,8 +1412,8 @@ impl DiffView {
             self.push_column_comments(doc, e, pair.left, Side::Before);
             self.push_column_comments(doc, e, pair.right, Side::After);
 
-            let left_rows = self.column_side(e, pair.left, Side::Before, geo.left, wrap);
-            let right_rows = self.column_side(e, pair.right, Side::After, geo.right, wrap);
+            let left_rows = self.column_side(doc, e, pair.left, Side::Before, geo.left);
+            let right_rows = self.column_side(doc, e, pair.right, Side::After, geo.right);
             let height = left_rows.len().max(right_rows.len()).max(1);
 
             let start = doc.rows.len();
@@ -1466,16 +1505,18 @@ impl DiffView {
     /// Render the `side` column of a logical row `col_width` columns wide: the
     /// display rows of the line at hunk index `idx`, or no rows when the column
     /// is blank filler. Each row is a one-number gutter, the syntax-colored
-    /// content bounded to the column (wrapped when `wrap`, else clipped), and
-    /// background padding to the column's right edge so the row tint reaches the
-    /// divider. Returns each display row's spans and its plain text.
+    /// content bounded to the column (wrapped when the layout wraps, else
+    /// scrolled and clipped), and background padding to the column's right edge
+    /// so the row tint reaches the divider. Returns each display row's spans and
+    /// its plain text, which is only the visible part of a clipped line. An
+    /// unwrapped line wider than the column is noted in `doc`'s overflow.
     fn column_side(
         &self,
+        doc: &mut Document,
         e: &HunkEmission,
         idx: Option<usize>,
         side: Side,
         col_width: usize,
-        wrap: bool,
     ) -> Vec<(Vec<Span<'static>>, String)> {
         let Some(i) = idx else { return Vec::new() };
         let line = &e.hunk.lines[i];
@@ -1502,10 +1543,14 @@ impl DiffView {
         let blank_gutter = Span::styled(" ".repeat(column_gutter_width(show)), gutter_style);
         let content_width = ColumnGeometry::content_width(col_width, show);
         let content = Line::from(content);
-        let visual = if wrap {
+        let visual = if e.layout.wrap_content {
             wrap_line(&content, content_width)
         } else {
-            vec![clip_line(&content, content_width)]
+            doc.note_overflow(line.text.chars().count(), content_width);
+            vec![clip_line(
+                &skip_columns(&content, e.layout.scroll_x),
+                content_width,
+            )]
         };
         visual
             .into_iter()
@@ -1984,16 +2029,18 @@ impl DiffView {
     /// pairs its styled line with its plain text for search. A row is the
     /// line-number gutter, the change marker, and the syntax-colored content with
     /// changed characters emphasized. A context line inside a foldable run shows
-    /// `fold_mark` in the change-marker column instead of a blank. With `wrap`
-    /// the content is broken to that many columns beside the gutter, each
-    /// continuation indented under the code of the first row; without it the
-    /// line stays a single row.
+    /// `fold_mark` in the change-marker column instead of a blank. Fitted to
+    /// wrap, the content is broken to that many columns beside the gutter, each
+    /// continuation indented under the code of the first row; fitted to scroll,
+    /// the line stays a single row with its scrolled-out leading columns
+    /// dropped. The row's plain text stays the whole line either way, so a
+    /// search still finds a match scrolled out of view.
     fn content_rows(
         &self,
         line: &DiffLine,
         highlighted: Option<&HighlightedLine>,
         ranges: &[Range<usize>],
-        wrap: Option<usize>,
+        fit: ContentFit,
         fold_mark: Option<char>,
         show_line_numbers: bool,
     ) -> (Option<Rgb>, Vec<ContentRow>) {
@@ -2016,10 +2063,13 @@ impl DiffView {
             },
             gutter_style,
         );
-        let Some(content_width) = wrap else {
-            let mut spans = vec![gutter];
-            spans.extend(content);
-            return (row_bg, vec![(Line::from(spans), line.text.clone())]);
+        let content_width = match fit {
+            ContentFit::Wrap(width) => width,
+            ContentFit::Scroll(skip) => {
+                let mut spans = vec![gutter];
+                spans.extend(skip_columns(&Line::from(content), skip).spans);
+                return (row_bg, vec![(Line::from(spans), line.text.clone())]);
+            }
         };
         // Wrap the content into the columns beside the gutter, leading the first
         // row with the gutter and each continuation with a blank gutter so the
@@ -2182,6 +2232,32 @@ fn clip_line(line: &Line<'static>, width: usize) -> Line<'static> {
             let text: String = span.content.chars().take(width - used).collect();
             out.push(Span::styled(text, span.style));
             break;
+        }
+    }
+    Line::from(out)
+}
+
+/// Drop the first `skip` display columns of `line`, counted in characters, for
+/// content scrolled out of view to the left. The remaining spans keep their
+/// styles.
+fn skip_columns(line: &Line<'static>, skip: usize) -> Line<'static> {
+    if skip == 0 {
+        return line.clone();
+    }
+    let mut out = Vec::new();
+    let mut remaining = skip;
+    for span in &line.spans {
+        if remaining == 0 {
+            out.push(span.clone());
+            continue;
+        }
+        let count = span.content.chars().count();
+        if count <= remaining {
+            remaining -= count;
+        } else {
+            let text: String = span.content.chars().skip(remaining).collect();
+            out.push(Span::styled(text, span.style));
+            remaining = 0;
         }
     }
     Line::from(out)
@@ -2997,6 +3073,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::SideBySide,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]
@@ -3034,6 +3111,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::OnlyAfter,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]
@@ -3069,6 +3147,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::Rendered,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]
@@ -3109,6 +3188,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::Rendered,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]
@@ -3158,6 +3238,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::Rendered,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]
@@ -3195,6 +3276,7 @@ mod tests {
             wrap_content: false,
             mode: super::LayoutMode::Rendered,
             show_line_numbers: true,
+            scroll_x: 0,
         };
 
         #[rustfmt::skip]

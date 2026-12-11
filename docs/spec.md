@@ -384,8 +384,8 @@ reassignable and keeps the update logic small.
   (see Comments), `V` opens the compare-versions picker, `H` hides and shows all
   comments. On a comment, `r` replies (threading beneath it), `e` edits, `x`
   resolves, and `d` withdraws. `ctrl-r` refreshes (see Version comparison and
-  refresh), mirroring `ctrl-s` for save. Lowercase `h` is left unbound for a
-  planned help modal.
+  refresh), mirroring `ctrl-s` for save. `h` and `l` (and the left and right arrows)
+  scroll clipped lines sideways, as in vim; `f1` opens the help overlay.
 
 ### Modal pickers
 
@@ -451,10 +451,14 @@ which cannot be recaptured once the TUI owns the terminal.
   side-by-side.md for the two-column layout.
 - Diff content lines soft-wrap to the viewport width by default. The
   `toggle_wrap` action, and the `wrap_lines` config default it starts from,
-  switch to clipping them at the edge instead. Wrapping reuses the same
-  column-wrapper that wraps comment bodies: a wrapped line keeps its gutter on
-  the first row and indents each continuation under the code, reflowing when the
-  terminal is resized.
+  switch to clipping them at the edge instead. While clipped, the
+  `scroll_left` and `scroll_right` actions shift the content columns sideways
+  in steps of eight, leaving the gutter in place, and stop once the widest
+  line's end meets the right edge; side-by-side columns shift together.
+  Wrapping reuses the same column-wrapper that wraps comment bodies: a wrapped
+  line keeps its gutter on the first row and indents each continuation under the
+  code, reflowing when the terminal is resized. A reflow keeps the cursor on its
+  line, hunk header, or fold marker, on the same screen row.
 - The gutter shows line numbers by default. The `toggle_line_numbers` action,
   and the `show_line_numbers` config default it starts from, hide them, narrowing
   the gutter to the change marker and widening the content column.
