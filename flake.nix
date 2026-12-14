@@ -38,6 +38,36 @@
               pkgsJj.jujutsu
             ];
           };
+
+          # A newer OpenCode for trying `wiff mcp`: `opencode-test` runs it
+          # with a private server (not the shared background service, which may
+          # be an older version), the `mcp_skills` flag on so MCP servers can
+          # offer skills, and its own data, state and cache directories so the
+          # newer version never migrates the everyday session database. Config
+          # (~/.config/opencode and project opencode.json) is shared. The first
+          # run needs a provider sign-in, since credentials live in the data
+          # directory.
+          opencode = pkgs.mkShell {
+            packages = [
+              pkgs.opencode
+              (pkgs.writeShellScriptBin "opencode-test" ''
+                root="''${XDG_STATE_HOME:-$HOME/.local/state}/wiff-opencode-test"
+                export XDG_DATA_HOME="$root/data"
+                export XDG_STATE_HOME="$root/state"
+                export XDG_CACHE_HOME="$root/cache"
+                export OPENCODE_FLAGS="mcp_skills"
+                # Only the TUI runs on a private server. A subcommand would try
+                # to start a second background service on the everyday one's
+                # port, so point at the TUI's `/mcps` or the plain `opencode`.
+                if [ $# -eq 0 ] || [ -d "$1" ] || [ "''${1#-}" != "$1" ]; then
+                  exec ${pkgs.opencode}/bin/opencode --standalone "$@"
+                fi
+                echo "opencode-test only launches the TUI (optionally in a directory)." >&2
+                echo "Check MCP servers with /mcps inside it; use plain \`opencode\` for config commands." >&2
+                exit 2
+              '')
+            ];
+          };
         }
       );
     };
