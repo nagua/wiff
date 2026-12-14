@@ -102,35 +102,61 @@ file picker. Each file is captured at its working-copy state; re-adding a file
 already under review captures nothing new. A refresh re-reads the same set from
 disk.
 
-## Letting an agent react to your comments
+## Working with an agent over MCP
 
-`wiff mcp` is an [MCP](https://modelcontextprotocol.io/) server over stdio for
-agent hosts that support the MCP Events extension in push mode, such as
-OpenCode. It offers one event, `comments_changed`, which fires when you create,
-edit, resolve, reopen, delete, or set a verdict on comments in a review. An
-automation in the host can turn each event into a prompt, so an agent answers
-your comments as soon as you save them in the TUI, without you telling it to.
-
-Register the server in the repository you review:
+`wiff mcp` is an [MCP](https://modelcontextprotocol.io/) server over stdio that
+gives an agent host two things: tools to read and annotate a review, and an
+event that tells the agent when you have saved comments, so it can answer them
+without you telling it to. Register it in the repository you review:
 
 ```sh
 opencode mcp add wiff -- wiff mcp
 ```
 
-- Only your own changes fire the event by default. The agent's replies, written
-  with `--agent`, don't, so it doesn't react to itself.
+### Tools
+
+The tools are the agent's counterparts of the review commands, and share their
+logic:
+
+| Tool | Command |
+| --- | --- |
+| `render` | `wiff render` |
+| `comment_list` | `wiff comment list` |
+| `comment_add` | `wiff comment add` |
+| `comment_edit`, `comment_resolve`, `comment_verdict`, `comment_rm` | `wiff comment edit`, `resolve`, `verdict`, `rm` |
+| `description_show`, `description_set` | `wiff description show`, `set` |
+| `session_list` | `wiff session list` |
+| `review_open` | `wiff new --no-tui --if-needed`, or `--explore` |
+| `explore_add` | `wiff explore add` |
+
+Everything a tool writes is attributed to an agent under its configured name,
+the way `--agent` does on the command line, so an agent's comments never pass
+for yours. Like the commands, the tools act on the active session unless given
+a `session`.
+
+### The `comments_changed` event
+
+Hosts that support the MCP Events extension in push mode, such as OpenCode, can
+subscribe to `comments_changed`. It fires when you create, edit, resolve,
+reopen, delete, or set a verdict on comments, and an automation in the host can
+turn each one into a prompt for the agent.
+
+- Only your own changes fire the event by default. The agent's replies don't,
+  so it doesn't react to itself.
 - Saves made in quick succession arrive as one event, sent once the review has
   been quiet for two seconds.
 - An event names the session and the comments that changed, and counts the
   threads still open. It carries no comment text: the agent reads that with
-  `wiff render`.
+  `render`.
 - The server watches the active session when the host subscribes. Start a new
   review and the host needs to subscribe again.
 - A host that reconnects with its saved position gets the changes it missed
   while it was away.
 
-The server adds nothing to the agent's context: it has no tools and no
-instructions.
+The server sends no instructions. While it is connected, the host lists its
+tools to the agent, which in a host with a compact tool catalog (such as
+OpenCode's Code Mode) costs a few lines of context; disable the server when you
+are not reviewing.
 
 ## Session lifetime
 

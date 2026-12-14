@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use wiff_config::Config;
-use wiff_core::record::{Author, SourceKind};
+use wiff_core::record::{Author, SourceKind, VersionNumber};
 use wiff_core::review::ReviewState;
 use wiff_core::{LockWait, SessionLog, widen_explore};
 use wiff_diff::SectionMatchers;
@@ -67,47 +67,75 @@ impl AddArgs {
     /// Widen the explore review's file set with the requested paths.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let state = ReviewState::load(&path)?;
-        if !matches!(state.session.source, SourceKind::Explore) {
-            bail!(
-                "session {} is not an explore review; `wiff explore add` applies only to a \
-                 session created with `wiff new --explore`",
-                state.session.id
-            );
-        }
-        let root = explore_root(&state.session);
-        let requested: Vec<String> = self
-            .paths
-            .iter()
-            .map(|input| normalize_path(&root, input))
-            .collect::<anyhow::Result<_>>()?;
-
         let author = resolve_author(self.agent, self.author.clone())?;
-        let config = Config::load()?;
-        let sections = SectionMatchers::new(&config.section, &config.attachment)
-            .context("a configured section pattern is not a valid regex")?;
-        let mut log = SessionLog::open(&path)?;
-        match widen_explore(
-            &mut log,
-            &root,
-            &requested,
-            author,
-            LockWait::Block,
-            &sections,
-        )? {
-            Some(outcome) => {
-                let after = ReviewState::load(&path)?;
-                let count = after.latest_version().map(|v| v.files.len()).unwrap_or(0);
+        match add_files(&path, &self.paths, author)? {
+            Some(widened) => {
+                let count = widened.files;
                 let plural = if count == 1 { "" } else { "s" };
                 println!(
                     "captured v{}; {count} file{plural} under review",
-                    outcome.version
+                    widened.version
                 );
             }
             None => println!("no change; those files are already under review"),
         }
         Ok(())
     }
+}
+
+/// The outcome of widening an explore review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Widened {
+    /// The diff version the widened file set was captured as.
+    pub version: VersionNumber,
+    /// How many files are under review now.
+    pub files: usize,
+}
+
+/// Add `paths`, relative to the repository root or the current directory, to
+/// the explore review at `path`, capturing each at its working-copy state and
+/// rebasing existing comments on behalf of `author`. Returns `None` when every
+/// path was already under review. Errors for a session that is not an explore
+/// review.
+pub(crate) fn add_files(
+    path: &Path,
+    paths: &[String],
+    author: Author,
+) -> anyhow::Result<Option<Widened>> {
+    let state = ReviewState::load(path)?;
+    if !matches!(state.session.source, SourceKind::Explore) {
+        bail!(
+            "session {} is not an explore review; files can be added only to a session \
+             created with `wiff new --explore`",
+            state.session.id
+        );
+    }
+    let root = explore_root(&state.session);
+    let requested: Vec<String> = paths
+        .iter()
+        .map(|input| normalize_path(&root, input))
+        .collect::<anyhow::Result<_>>()?;
+    let config = Config::load()?;
+    let sections = SectionMatchers::new(&config.section, &config.attachment)
+        .context("a configured section pattern is not a valid regex")?;
+    let mut log = SessionLog::open(path)?;
+    let Some(outcome) = widen_explore(
+        &mut log,
+        &root,
+        &requested,
+        author,
+        LockWait::Block,
+        &sections,
+    )?
+    else {
+        return Ok(None);
+    };
+    let after = ReviewState::load(path)?;
+    let files = after.latest_version().map(|v| v.files.len()).unwrap_or(0);
+    Ok(Some(Widened {
+        version: outcome.version,
+        files,
+    }))
 }
 
 /// Add the file `file` (as the user spelled it) to the explore session at `path`

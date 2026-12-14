@@ -54,35 +54,38 @@ struct SessionListArgs {
 impl SessionListArgs {
     /// Print a summary of the matching sessions.
     fn run(self) -> anyhow::Result<()> {
-        let base = data_dir()?;
-        let (projects, identity) = if self.all {
-            (list_projects(&base)?, None)
-        } else {
-            let cwd =
-                std::env::current_dir().context("could not determine the current directory")?;
-            let identity = ProjectIdentity::for_dir_or_forced(&cwd, self.project.as_deref())?;
-            (vec![identity.canonical.clone()], Some(identity))
-        };
-        let mut groups = Vec::new();
-        for project in projects {
-            // The active marker follows the same branch-aware discovery the
-            // acting commands use, but only for the checked-out repository; a
-            // cross-project listing has no single repo context.
-            let (root, scm) = match &identity {
-                Some(id) if id.canonical == project => (id.repo_root.as_deref(), id.scm),
-                _ => (None, None),
-            };
-            let rows = session_rows(&base, &project, root, scm)?;
-            if !rows.is_empty() {
-                groups.push((project, rows));
-            }
-        }
-        print!(
-            "{}",
-            render_list(&groups, self.all, wiff_core::determinism::now())
-        );
+        print!("{}", listing(self.all, self.project.as_deref())?);
         Ok(())
     }
+}
+
+/// A summary of the sessions in the project derived from the cwd (or forced by
+/// `project`), or across every project when `all` is set, as `wiff session
+/// list` prints it.
+pub(crate) fn listing(all: bool, project: Option<&str>) -> anyhow::Result<String> {
+    let base = data_dir()?;
+    let (projects, identity) = if all {
+        (list_projects(&base)?, None)
+    } else {
+        let cwd = std::env::current_dir().context("could not determine the current directory")?;
+        let identity = ProjectIdentity::for_dir_or_forced(&cwd, project)?;
+        (vec![identity.canonical.clone()], Some(identity))
+    };
+    let mut groups = Vec::new();
+    for project in projects {
+        // The active marker follows the same branch-aware discovery the
+        // acting commands use, but only for the checked-out repository; a
+        // cross-project listing has no single repo context.
+        let (root, scm) = match &identity {
+            Some(id) if id.canonical == project => (id.repo_root.as_deref(), id.scm),
+            _ => (None, None),
+        };
+        let rows = session_rows(&base, &project, root, scm)?;
+        if !rows.is_empty() {
+            groups.push((project, rows));
+        }
+    }
+    Ok(render_list(&groups, all, wiff_core::determinism::now()))
 }
 
 /// Arguments for `wiff session path`.

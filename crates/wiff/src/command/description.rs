@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clap::{Args, Subcommand};
-use wiff_core::record::Description;
+use wiff_core::record::{Author, Description};
 use wiff_core::review::ReviewState;
 use wiff_core::{LockWait, SessionLog, set_description};
 
@@ -63,10 +63,7 @@ impl DescriptionSetArgs {
             anyhow::bail!("provide the description text as an argument or on stdin");
         };
         let author = resolve_author(self.agent, self.author.clone())?;
-        let description = Description::from_message(&message);
-        let mut log = SessionLog::open(&path)?;
-        set_description(&mut log, description, author, LockWait::Block)?;
-        Ok(())
+        set(&path, &message, author)
     }
 
     /// The description text: the positional argument, else piped stdin, else
@@ -96,6 +93,24 @@ impl DescriptionShowArgs {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
         show(&path)
     }
+}
+
+/// Set the description of the session at `path` from `message`, shaped like a
+/// commit message: the first line is the title, the rest the body.
+pub(crate) fn set(path: &Path, message: &str, author: Author) -> anyhow::Result<()> {
+    let description = Description::from_message(message);
+    let mut log = SessionLog::open(path)?;
+    set_description(&mut log, description, author, LockWait::Block)?;
+    Ok(())
+}
+
+/// The current description of the session at `path` as commit-message text,
+/// or `None` when it has none.
+pub(crate) fn current(path: &Path) -> anyhow::Result<Option<String>> {
+    let state = ReviewState::load(path)?;
+    Ok(state
+        .description
+        .map(|description| description.content.to_message()))
 }
 
 /// Print the session's current description, or note its absence.

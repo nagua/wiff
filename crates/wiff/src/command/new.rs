@@ -1,7 +1,7 @@
 //! `wiff new`: create a review session from a captured diff.
 
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Args};
@@ -9,7 +9,7 @@ use wiff_config::Config;
 use wiff_core::record::{Author, Description, SourceKind};
 use wiff_core::session::data_dir;
 use wiff_core::{
-    BaseRuleset, CapturedDiff, IfNeeded, ProjectIdentity, RefreshOutcome, SessionId, SessionLog,
+    BaseRuleset, CapturedDiff, IfNeeded, ProjectIdentity, RefreshOutcome, SessionId,
     capture_explore, create_session, parse_ruleset, reuse_or_create,
 };
 use wiff_diff::SectionMatchers;
@@ -84,61 +84,30 @@ impl NewArgs {
         let cwd = std::env::current_dir().context("could not determine the current directory")?;
         let identity = ProjectIdentity::for_dir_or_forced(&cwd, self.project.as_deref())?;
         let config = Config::load()?;
-        let captured = self.capture_source(&identity, &config).await?;
-        if self.if_needed {
-            return self.ensure_session(&identity, &cwd, &captured);
+        let source = self.source(&config).await?;
+        let reuse = if self.if_needed {
+            Some(resolve_author(self.agent, self.author.clone())?)
+        } else {
+            None
+        };
+        let (opened, path) = open(&identity, &cwd, source, self.description()?, reuse).await?;
+        match &opened {
+            Opened::Created(id) => println!("created session {id}"),
+            Opened::Unchanged(id) => {
+                warn_description_ignored(self.description.as_deref());
+                report_unchanged(*id);
+            }
+            Opened::Refreshed(id, outcome) => {
+                warn_description_ignored(self.description.as_deref());
+                report_refreshed(*id, outcome);
+            }
         }
-        // An explore session opens empty by design, so the empty-capture check
-        // that guards a change review does not apply to it.
-        if !self.explore && captured.text.trim().is_empty() {
-            bail!("no changes to review");
-        }
-        let base = data_dir()?;
-        let log = create_session(&base, &identity, &cwd, &captured, self.description()?)?;
-        report_created(&log);
-        if self.no_tui {
+        if self.no_tui || !matches!(opened, Opened::Created(_)) {
             return Ok(());
         }
         // A freshly captured session is never bound to a pull request, so the
         // publish flow has no forge to reach; the default overrides suffice.
-        tui::open(log.path(), &config, &TokenOverride::default(), false)
-    }
-
-    /// Satisfy `--if-needed`, reporting what it did.
-    fn ensure_session(
-        &self,
-        identity: &ProjectIdentity,
-        cwd: &Path,
-        captured: &CapturedDiff,
-    ) -> anyhow::Result<()> {
-        let base = data_dir()?;
-        let author = resolve_author(self.agent, self.author.clone())?;
-        let config = Config::load()?;
-        let sections = SectionMatchers::new(&config.section, &config.attachment)
-            .context("a configured section pattern is not a valid regex")?;
-        match reuse_or_create(
-            &base,
-            identity,
-            cwd,
-            captured,
-            author,
-            self.description()?,
-            &sections,
-        )? {
-            IfNeeded::Created(log) => report_created(&log),
-            IfNeeded::Unchanged(log) => {
-                warn_description_ignored(self.description.as_deref());
-                report_unchanged(log.id());
-            }
-            IfNeeded::Refreshed(log, outcome) => {
-                warn_description_ignored(self.description.as_deref());
-                report_refreshed(log.id(), &outcome);
-            }
-            // No session covers this range and there is nothing to open one
-            // from, the same dead end a plain `wiff new` reports on a clean tree.
-            IfNeeded::NothingToReview => bail!("no changes to review"),
-        }
-        Ok(())
+        tui::open(&path, &config, &TokenOverride::default(), false)
     }
 
     /// The initial description and its resolved author, when `--description` was
@@ -153,22 +122,11 @@ impl NewArgs {
         }
     }
 
-    /// Choose and run the diff source: a diff piped on stdin, else git.
-    async fn capture_source(
-        &self,
-        identity: &ProjectIdentity,
-        config: &Config,
-    ) -> anyhow::Result<CapturedDiff> {
-        // An explore session starts with no files; its capture is an empty
-        // all-context diff that later adds widen. With no files to read, the
-        // root only matters once files are added, so a repo-less session falls
-        // back to the current directory here.
+    /// Choose the diff source: an empty explore review, a diff piped on stdin,
+    /// else the repository.
+    async fn source(&self, config: &Config) -> anyhow::Result<Source> {
         if self.explore {
-            let root = identity
-                .repo_root
-                .clone()
-                .unwrap_or_else(|| Path::new(".").to_path_buf());
-            return Ok(capture_explore(&root, &[]).captured);
+            return Ok(Source::Explore);
         }
         // A named git selection and a piped diff pull in opposite directions.
         // Detect a piped diff by its non-terminal stdin before committing to a
@@ -183,20 +141,12 @@ impl NewArgs {
         } else if let Some(text) = read_piped_stdin().await? {
             // A diff piped on stdin takes precedence over git: it is an
             // explicit, one-shot snapshot the caller supplied.
-            return Ok(CapturedDiff {
-                text,
-                source: SourceKind::Stdin,
-                base_revision: None,
-                base_tip_relative: false,
-                head_revision: None,
-                // A piped diff is a bare snapshot with no history behind it.
-                commits: Vec::new(),
-            });
+            return Ok(Source::Piped(text));
         }
-        let root = identity.repo_root.clone().context(
-            "no diff was piped on stdin and the current directory is not inside a repository",
-        )?;
-        capture_scm_diff(identity.scm, root, self.selection(), self.base(config)?).await
+        Ok(Source::Repository {
+            selection: self.selection(),
+            base: self.base(config)?,
+        })
     }
 
     /// Whether a flag naming a specific git selection was given, as opposed to
@@ -221,23 +171,140 @@ impl NewArgs {
     /// selection's default: an explicit `--base` ruleset, else the configured
     /// `base_revision_rules` under `--from-base`.
     fn base(&self, config: &Config) -> anyhow::Result<Option<BaseRuleset>> {
-        if let Some(text) = &self.base {
-            parse_ruleset(text).with_context(|| format!("invalid --base ruleset '{text}'"))?;
-            Ok(Some(BaseRuleset::new(text.clone())))
-        } else if self.from_base {
-            let rules = &config.base_revision_rules;
-            parse_ruleset(rules.as_str())
-                .with_context(|| format!("invalid base_revision_rules '{rules}' in config"))?;
-            Ok(Some(rules.clone()))
-        } else {
-            Ok(None)
-        }
+        base_ruleset(self.base.as_deref(), self.from_base, config)
     }
 }
 
-/// Report a freshly created session by its id.
-fn report_created(log: &SessionLog) {
-    println!("created session {}", log.id());
+/// The base ruleset to review against, or `None` to take the selection's
+/// default: an explicit ruleset `base`, else the configured
+/// `base_revision_rules` when `from_base` is set.
+pub(crate) fn base_ruleset(
+    base: Option<&str>,
+    from_base: bool,
+    config: &Config,
+) -> anyhow::Result<Option<BaseRuleset>> {
+    if let Some(text) = base {
+        parse_ruleset(text).with_context(|| format!("invalid --base ruleset '{text}'"))?;
+        Ok(Some(BaseRuleset::new(text)))
+    } else if from_base {
+        let rules = &config.base_revision_rules;
+        parse_ruleset(rules.as_str())
+            .with_context(|| format!("invalid base_revision_rules '{rules}' in config"))?;
+        Ok(Some(rules.clone()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Where a new review's diff comes from.
+#[derive(Debug, Clone)]
+pub(crate) enum Source {
+    /// A unified diff the caller supplied, a bare snapshot with no history.
+    Piped(String),
+    /// A slice of the repository, against an explicit base or the selection's
+    /// default.
+    Repository {
+        selection: DiffSelection,
+        base: Option<BaseRuleset>,
+    },
+    /// No change at all: an empty review over existing code, widened by adding
+    /// files.
+    Explore,
+}
+
+/// What opening a review did.
+#[derive(Debug)]
+pub(crate) enum Opened {
+    /// Created this new session.
+    Created(SessionId),
+    /// Found a session for the same range that already describes the current
+    /// state, and left it alone.
+    Unchanged(SessionId),
+    /// Found a session for the same range and refreshed it in place.
+    Refreshed(SessionId, RefreshOutcome),
+}
+
+/// Open a review in the project `identity`, run from `cwd`, over `source`, with
+/// an optional initial description and its author. With `reuse`, a session for
+/// the same range is reused rather than duplicated: refreshed in place on
+/// behalf of that author when the working copy has moved on, left untouched
+/// when it already matches. Returns what happened and the session's path.
+/// Errors when there is nothing to review, except for an explore review, which
+/// opens empty by design.
+pub(crate) async fn open(
+    identity: &ProjectIdentity,
+    cwd: &Path,
+    source: Source,
+    description: Option<(Author, Description)>,
+    reuse: Option<Author>,
+) -> anyhow::Result<(Opened, PathBuf)> {
+    let explore = matches!(source, Source::Explore);
+    let captured = capture(identity, source).await?;
+    let base = data_dir()?;
+    if let Some(author) = reuse {
+        let config = Config::load()?;
+        let sections = SectionMatchers::new(&config.section, &config.attachment)
+            .context("a configured section pattern is not a valid regex")?;
+        let reused = reuse_or_create(
+            &base,
+            identity,
+            cwd,
+            &captured,
+            author,
+            description,
+            &sections,
+        )?;
+        return Ok(match reused {
+            IfNeeded::Created(log) => (Opened::Created(log.id()), log.path().to_path_buf()),
+            IfNeeded::Unchanged(log) => (Opened::Unchanged(log.id()), log.path().to_path_buf()),
+            IfNeeded::Refreshed(log, outcome) => (
+                Opened::Refreshed(log.id(), outcome),
+                log.path().to_path_buf(),
+            ),
+            // No session covers this range and there is nothing to open one
+            // from, the same dead end a plain `wiff new` reports on a clean tree.
+            IfNeeded::NothingToReview => bail!("no changes to review"),
+        });
+    }
+    // An explore session opens empty by design, so the empty-capture check
+    // that guards a change review does not apply to it.
+    if !explore && captured.text.trim().is_empty() {
+        bail!("no changes to review");
+    }
+    let log = create_session(&base, identity, cwd, &captured, description)?;
+    Ok((Opened::Created(log.id()), log.path().to_path_buf()))
+}
+
+/// Capture `source` for the project `identity`.
+async fn capture(identity: &ProjectIdentity, source: Source) -> anyhow::Result<CapturedDiff> {
+    match source {
+        // An explore session starts with no files; its capture is an empty
+        // all-context diff that later adds widen. With no files to read, the
+        // root only matters once files are added, so a repo-less session falls
+        // back to the current directory here.
+        Source::Explore => {
+            let root = identity
+                .repo_root
+                .clone()
+                .unwrap_or_else(|| Path::new(".").to_path_buf());
+            Ok(capture_explore(&root, &[]).captured)
+        }
+        Source::Piped(text) => Ok(CapturedDiff {
+            text,
+            source: SourceKind::Stdin,
+            base_revision: None,
+            base_tip_relative: false,
+            head_revision: None,
+            // A piped diff is a bare snapshot with no history behind it.
+            commits: Vec::new(),
+        }),
+        Source::Repository { selection, base } => {
+            let root = identity.repo_root.clone().context(
+                "no diff was piped on stdin and the current directory is not inside a repository",
+            )?;
+            capture_scm_diff(identity.scm, root, selection, base).await
+        }
+    }
 }
 
 /// Warn on stderr that a `--description` given alongside `--if-needed` was

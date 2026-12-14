@@ -6,8 +6,8 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use ulid::Ulid;
 use wiff_config::Config;
-use wiff_core::record::{CommentRef, CommentTarget, Disposition};
-use wiff_core::review::ReviewState;
+use wiff_core::record::{Author, CommentNumber, CommentRef, CommentTarget, Disposition, Seq};
+use wiff_core::review::{CommentState, ReviewState};
 use wiff_core::{
     DraftComment, LockWait, SessionLog, delete_comment, edit_comment, set_disposition, set_resolved,
 };
@@ -100,66 +100,182 @@ impl CommentAddArgs {
     async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
         let author = resolve_author(self.agent, self.author.clone())?;
-        let config = Config::load()?;
-        let sections = SectionMatchers::new(&config.section, &config.attachment)
-            .context("a configured section pattern is not a valid regex")?;
-        // On an explore review, commenting on a file not yet under review adds
-        // it first, so `--file` doubles as the way to bring a file in. This is a
-        // no-op on any other kind of session, and returns the file's stored
-        // spelling for the target to anchor against.
-        let file = match &self.file {
-            Some(file) => Some(super::explore::ensure_file_present(
-                &path,
-                file,
-                author.clone(),
-                &sections,
-            )?),
-            None => None,
-        };
-        let target = self.target(&path, file)?;
+        let target = self.target()?;
         let body = comment_body(self.body.clone()).await?;
-        let mut log = SessionLog::open(&path)?;
-        let added = DraftComment {
-            author,
+        let added = add(
+            &path,
             target,
             body,
-            disposition: self.verdict.and_then(VerdictArg::into_disposition),
-        }
-        .append(&mut log, LockWait::Block, &sections)?;
+            self.verdict.and_then(VerdictArg::into_disposition),
+            author,
+        )?;
         println!("added comment {} (seq {})", added.id, added.seq);
         Ok(())
     }
 
-    /// Resolve the comment's target from the target-selecting flags. A
-    /// `--reply-to` reference is resolved against `path`'s folded state so it
-    /// accepts a comment number as readily as a ULID. `file` is the resolved
-    /// `--file` value, already normalized to the stored spelling for an explore
-    /// session.
-    fn target(&self, path: &Path, file: Option<String>) -> anyhow::Result<CommentTarget> {
+    /// The comment's target from the target-selecting flags.
+    fn target(&self) -> anyhow::Result<NewTarget> {
         if self.review {
-            return Ok(CommentTarget::Review);
+            return Ok(NewTarget::Review);
         }
         if let Some(reference) = &self.reply_to {
-            return Ok(CommentTarget::Comment {
-                id: resolve_comment_ref(path, reference)?,
-            });
+            return Ok(NewTarget::Reply(reference.clone()));
         }
-        let Some(file) = file else {
+        let Some(file) = self.file.clone() else {
             bail!("specify a target with --file, --line, --review, or --reply-to");
         };
-        match &self.line {
-            Some(spec) => {
-                let (start_line, end_line) = parse_line_range(spec)?;
-                Ok(CommentTarget::Lines {
+        let lines = self.line.as_deref().map(parse_line_range).transpose()?;
+        Ok(NewTarget::File {
+            file,
+            lines,
+            side: self.side.into(),
+        })
+    }
+}
+
+/// Where a new comment attaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewTarget {
+    /// The review as a whole.
+    Review,
+    /// A reply to the comment named by its number or ULID, forming a thread.
+    Reply(String),
+    /// A file as the reviewer spelled it: the whole file when `lines` is
+    /// `None`, else the inclusive line range on `side`.
+    File {
+        file: String,
+        lines: Option<(LineNo, LineNo)>,
+        side: Side,
+    },
+}
+
+/// A comment just appended to a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Added {
+    /// Its stable, cross-session identity.
+    pub id: Ulid,
+    /// Its review-scoped number, as the log folds it right after the append.
+    pub number: Option<CommentNumber>,
+    /// The sequence number of the appended record.
+    pub seq: Seq,
+}
+
+/// Append a comment with `body` at `target` to the session at `path` on behalf
+/// of `author`, with an optional verdict.
+///
+/// On an explore review, commenting on a file not yet under review adds it
+/// first, so a file target doubles as the way to bring a file in.
+pub(crate) fn add(
+    path: &Path,
+    target: NewTarget,
+    body: String,
+    disposition: Option<Disposition>,
+    author: Author,
+) -> anyhow::Result<Added> {
+    let config = Config::load()?;
+    let sections = SectionMatchers::new(&config.section, &config.attachment)
+        .context("a configured section pattern is not a valid regex")?;
+    let target = match target {
+        NewTarget::Review => CommentTarget::Review,
+        NewTarget::Reply(reference) => CommentTarget::Comment {
+            id: resolve_comment_ref(path, &reference)?,
+        },
+        NewTarget::File { file, lines, side } => {
+            // Returns the file's stored spelling for the target to anchor
+            // against; a no-op on any session but an explore review.
+            let file = super::explore::ensure_file_present(path, &file, author.clone(), &sections)?;
+            match lines {
+                Some((start_line, end_line)) => CommentTarget::Lines {
                     file,
-                    side: self.side.into(),
+                    side,
                     start_line,
                     end_line,
-                })
+                },
+                None => CommentTarget::File { file },
             }
-            None => Ok(CommentTarget::File { file }),
         }
+    };
+    let mut log = SessionLog::open(path)?;
+    let added = DraftComment {
+        author,
+        target,
+        body,
+        disposition,
     }
+    .append(&mut log, LockWait::Block, &sections)?;
+    let number = ReviewState::load(path)?
+        .comments
+        .iter()
+        .find(|comment| comment.id == added.id)
+        .and_then(|comment| comment.number);
+    Ok(Added {
+        id: added.id,
+        number,
+        seq: added.seq,
+    })
+}
+
+/// Rewrite the body of the comment named by `reference` in the session at
+/// `path`. A human may edit any comment; an agent only its own.
+pub(crate) fn edit(
+    path: &Path,
+    reference: &str,
+    body: String,
+    author: Author,
+) -> anyhow::Result<CommentState> {
+    let id = resolve_comment_ref(path, reference)?;
+    let mut log = SessionLog::open(path)?;
+    Ok(edit_comment(&mut log, id, body, author, LockWait::Block)?)
+}
+
+/// Resolve the comment named by `reference` in the session at `path`, or
+/// reopen it when `resolved` is false.
+pub(crate) fn resolve(
+    path: &Path,
+    reference: &str,
+    resolved: bool,
+    author: Author,
+) -> anyhow::Result<CommentState> {
+    let id = resolve_comment_ref(path, reference)?;
+    let mut log = SessionLog::open(path)?;
+    Ok(set_resolved(
+        &mut log,
+        id,
+        resolved,
+        author,
+        LockWait::Block,
+    )?)
+}
+
+/// Set the verdict on the comment named by `reference` in the session at
+/// `path`, or clear it with `None`. Only the comment's author may.
+pub(crate) fn verdict(
+    path: &Path,
+    reference: &str,
+    disposition: Option<Disposition>,
+    author: Author,
+) -> anyhow::Result<CommentState> {
+    let id = resolve_comment_ref(path, reference)?;
+    let mut log = SessionLog::open(path)?;
+    Ok(set_disposition(
+        &mut log,
+        id,
+        disposition,
+        author,
+        LockWait::Block,
+    )?)
+}
+
+/// Withdraw the comment named by `reference` in the session at `path`. A human
+/// may withdraw any comment; an agent only its own.
+pub(crate) fn withdraw(
+    path: &Path,
+    reference: &str,
+    author: Author,
+) -> anyhow::Result<CommentState> {
+    let id = resolve_comment_ref(path, reference)?;
+    let mut log = SessionLog::open(path)?;
+    Ok(delete_comment(&mut log, id, author, LockWait::Block)?)
 }
 
 /// Arguments for `wiff comment edit`.
@@ -189,11 +305,9 @@ impl CommentEditArgs {
     /// Rewrite a comment's body and report the outcome.
     async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
         let author = resolve_author(self.agent, self.author.clone())?;
         let body = comment_body(self.body.clone()).await?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = edit_comment(&mut log, id, body, author, LockWait::Block)?;
+        let comment = edit(&path, &self.id, body, author)?;
         // Echo the ULID, not the number: it shows the cross-session identity of
         // the comment the user named.
         println!("edited comment {}", comment.id);
@@ -248,10 +362,8 @@ impl CommentResolveArgs {
     /// Toggle a comment's resolved state and report the outcome.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
         let author = resolve_author(self.agent, self.author.clone())?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = set_resolved(&mut log, id, !self.reopen, author, LockWait::Block)?;
+        let comment = resolve(&path, &self.id, !self.reopen, author)?;
         let verb = if self.reopen { "reopened" } else { "resolved" };
         // The user named the comment, so echo the ULID rather than the number:
         // it shows the underlying cross-session identity of what they acted on.
@@ -287,11 +399,9 @@ impl CommentVerdictArgs {
     /// Set or clear a comment's verdict and report the outcome.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
         let author = resolve_author(self.agent, self.author.clone())?;
         let disposition = self.verdict.into_disposition();
-        let mut log = SessionLog::open(&path)?;
-        let comment = set_disposition(&mut log, id, disposition, author, LockWait::Block)?;
+        let comment = verdict(&path, &self.id, disposition, author)?;
         // Echo the ULID, not the number: it shows the cross-session identity of
         // the comment the user named.
         println!("{}", verdict_outcome(comment.id, disposition));
@@ -331,10 +441,8 @@ impl CommentRmArgs {
     /// Withdraw a comment and report the outcome.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
         let author = resolve_author(self.agent, self.author.clone())?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = delete_comment(&mut log, id, author, LockWait::Block)?;
+        let comment = withdraw(&path, &self.id, author)?;
         // Echo the ULID, not the number: it shows the cross-session identity of
         // the comment the user named.
         println!("withdrew comment {}", comment.id);
@@ -405,7 +513,7 @@ impl From<SideArg> for Side {
 }
 
 /// Parse a `--line` value: a single line `N` or an inclusive range `N-M`.
-fn parse_line_range(spec: &str) -> anyhow::Result<(LineNo, LineNo)> {
+pub(crate) fn parse_line_range(spec: &str) -> anyhow::Result<(LineNo, LineNo)> {
     let parse_one = |text: &str| -> anyhow::Result<LineNo> {
         let n: u32 = text
             .trim()

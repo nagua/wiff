@@ -1,10 +1,10 @@
-//! `wiff mcp`: a stdio MCP server that pushes an event when a review's comments
+//! The `comments_changed` event `wiff mcp` pushes when a review's comments
 //! change, so an agent host can react to a reviewer's saved comments instead of
 //! waiting to be told.
 //!
-//! The server offers one event type, `comments_changed`, over the MCP Events
-//! extension (`io.modelcontextprotocol/events`) in push mode: the client holds
-//! an `events/stream` request open per subscription and the server writes
+//! The server offers the event over the MCP Events extension
+//! (`io.modelcontextprotocol/events`) in push mode: the client holds an
+//! `events/stream` request open per subscription and the server writes
 //! `notifications/events/*` messages on stdout while it lasts.
 //!
 //! A session's log is append-only and a record's `seq` is its position in it,
@@ -15,32 +15,31 @@
 //! Appends are noticed by polling the file's size and modification time, and a
 //! burst of saves is debounced into one event once the log has been quiet for
 //! [`QUIET`]. Only comment changes by the subscribed author kinds count, humans
-//! by default, so an agent answering through the CLI does not wake itself.
+//! by default, so an agent answering through the tools or the CLI does not wake
+//! itself.
 
 use std::time::Duration;
 
-use anyhow::Context;
-use clap::Args;
 use rmcp::model::{
     CustomNotification, CustomRequest, CustomResult, ErrorCode, RequestId, ResultType,
-    ServerCapabilities, ServerConfig, ServerNotification,
+    ServerNotification,
 };
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{ErrorData, RoleServer};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::time::Instant;
-use wiff_core::ProjectIdentity;
 use wiff_core::record::{Author, AuthorKind, CommentEventKind, Record, RecordBody};
 use wiff_core::review::{CommentState, fold};
 use wiff_core::session::{SessionWatcher, id_from_path, read_records};
 
-use super::resolve_session;
+use super::Server;
+use crate::command::resolve_session;
 
 /// The Events extension's identifier, advertised in the server capabilities.
-const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
+pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
 
 /// The one event type this server offers.
 const COMMENTS_CHANGED: &str = "comments_changed";
@@ -59,78 +58,27 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 /// The Events extension's error for an unknown event name.
 const NOT_FOUND: i32 = -32023;
 
-/// Arguments for `wiff mcp`.
-#[derive(Debug, Args)]
-pub struct McpArgs {
-    /// Force the project bucket name when it cannot be derived from the cwd.
-    #[arg(long)]
-    project: Option<String>,
-}
-
-impl McpArgs {
-    /// Serve MCP on stdin and stdout until the client disconnects.
-    pub async fn run(self) -> anyhow::Result<()> {
-        let cwd = std::env::current_dir().context("could not determine the current directory")?;
-        let identity = ProjectIdentity::for_dir_or_forced(&cwd, self.project.as_deref())?;
-        let server = Server {
-            project: identity.canonical,
-            forced_project: self.project,
-        };
-        let service = server
-            .serve(rmcp::transport::stdio())
-            .await
-            .context("could not start the MCP server")?;
-        service.waiting().await.context("the MCP server failed")?;
-        Ok(())
-    }
-}
-
-/// The MCP server: the project it serves, resolved once at startup from the
-/// directory the client launched it in.
-struct Server {
-    /// The project bucket sessions are looked up in, reported in each event.
-    project: String,
-    /// The project named on the command line, if any, passed on when resolving
-    /// a subscription's session so it matches what the CLI would pick.
-    forced_project: Option<String>,
-}
-
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        let mut extensions = std::collections::BTreeMap::new();
-        extensions.insert(EVENTS_EXTENSION.to_string(), Map::new());
-        let mut capabilities = ServerCapabilities::default();
-        capabilities.extensions = Some(extensions);
-        // No instructions: a host adds them to the system prompt of every
-        // conversation, and the server offers no tools that need explaining.
-        // The event type describes itself in `events/list`.
-        let mut config = ServerConfig::default();
-        config.capabilities = capabilities;
-        config.server_info.name = "wiff".to_string();
-        config.server_info.version = env!("CARGO_PKG_VERSION").to_string();
-        config
-    }
-
-    async fn on_custom_request(
-        &self,
-        request: CustomRequest,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<CustomResult, ErrorData> {
-        match request.method.as_str() {
-            "events/list" => Ok(CustomResult::new(list_result())),
-            "events/stream" => {
-                let params: StreamParams = request
-                    .params_as()
-                    .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?
-                    .ok_or_else(|| ErrorData::invalid_params("missing params", None))?;
-                self.stream(params, ctx).await
-            }
-            other => Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                other.to_string(),
-                None,
-            )),
+/// Answer an Events extension request: `events/list`, or an `events/stream`
+/// push subscription held open until the client cancels it or goes away.
+pub(super) async fn handle(
+    server: &Server,
+    request: CustomRequest,
+    ctx: RequestContext<RoleServer>,
+) -> Result<CustomResult, ErrorData> {
+    match request.method.as_str() {
+        "events/list" => Ok(CustomResult::new(list_result())),
+        "events/stream" => {
+            let params: StreamParams = request
+                .params_as()
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?
+                .ok_or_else(|| ErrorData::invalid_params("missing params", None))?;
+            server.stream(params, ctx).await
         }
+        other => Err(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            other.to_string(),
+            None,
+        )),
     }
 }
 
