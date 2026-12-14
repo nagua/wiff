@@ -134,6 +134,15 @@ the way `--agent` does on the command line, so an agent's comments never pass
 for yours. Like the commands, the tools act on the active session unless given
 a `session`.
 
+### The skill
+
+The server also offers a skill, `review`, over the MCP Skills extension: how to
+review and answer comments with these tools, and how to subscribe to the event
+below. A host that supports MCP skills lists it by name and description (in
+OpenCode as `wiff:review`) and loads the rest only when the agent uses it. Hosts
+without MCP use the command-line skill from `wiff skill-path` instead; with the
+server connected, there is no need to install that one too.
+
 ### The `comments_changed` event
 
 Hosts that support the MCP Events extension in push mode, such as OpenCode, can

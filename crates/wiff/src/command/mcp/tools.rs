@@ -719,6 +719,7 @@ mod tests {
         let server = Server {
             project: "demo".to_string(),
             forced_project: Some("demo".to_string()),
+            skills: None,
         };
         let mut outcomes = String::new();
         for tool in list() {

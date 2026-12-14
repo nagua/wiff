@@ -344,7 +344,11 @@ through the append + lock path.
   `comment_rm`, `description_show`, `description_set`, `session_list`,
   `review_open`, `explore_add`) share their logic with the matching commands
   and attribute every write to an agent. A tool failure is a tool error the
-  agent reads, not a protocol error. It also offers the Events extension
+  agent reads, not a protocol error. It serves one skill, `review`, over the
+  Skills extension (`io.modelcontextprotocol/skills`): the tool-based
+  counterpart of the command-line skill, built into the binary and written to
+  `<data>/mcp-skills/review/SKILL.md` at startup so rmcp's skill catalog serves
+  it with its manifest digest. It also offers the Events extension
   (`io.modelcontextprotocol/events`) in push mode. Its one event type,
   `comments_changed`, reports comment creates, edits, resolves, reopens,
   withdrawals, and verdicts by the subscribed author kinds (humans by default),

@@ -113,7 +113,7 @@ fn heads_command(emitted: &str, between: &str) -> bool {
 /// file when its current bytes differ. The replacement is written to a sibling
 /// temporary file and renamed into place so a concurrent reader never sees a
 /// partial skill.
-fn write_if_changed(path: &Path, content: &str) -> anyhow::Result<()> {
+pub(crate) fn write_if_changed(path: &Path, content: &str) -> anyhow::Result<()> {
     if let Ok(existing) = std::fs::read_to_string(path)
         && existing == content
     {
