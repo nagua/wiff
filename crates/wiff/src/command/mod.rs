@@ -6,6 +6,7 @@ mod comment;
 mod description;
 pub(crate) mod explore;
 mod forge;
+mod mcp;
 mod new;
 mod refresh;
 mod render;
@@ -35,6 +36,7 @@ use self::description::DescriptionArgs;
 use self::explore::ExploreArgs;
 use self::forge::ForgeArgs;
 pub(crate) use self::forge::{ReconcileContext, connect_forge, reconcile_before_push};
+use self::mcp::McpArgs;
 use self::new::NewArgs;
 use self::refresh::RefreshArgs;
 use self::render::RenderArgs;
@@ -62,6 +64,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Mirror a pull request into a session and publish the review back.
     Forge(ForgeArgs),
+    /// Serve MCP on stdio, pushing an event when a review's comments change.
+    Mcp(McpArgs),
     /// Write the agent skill file and print its path.
     SkillPath,
     /// List the bundled syntax theme names.
@@ -81,6 +85,7 @@ impl Command {
             Command::Explore(args) => args.run(),
             Command::Resume(args) => args.run(),
             Command::Forge(args) => args.run().await,
+            Command::Mcp(args) => args.run().await,
             Command::SkillPath => skill::run(),
             Command::Themes => themes::run(),
         }

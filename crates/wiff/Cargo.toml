@@ -15,11 +15,12 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ignore.workspace = true
+rmcp.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true
 time.workspace = true
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 toml.workspace = true
 toml_edit.workspace = true
 tracing-subscriber.workspace = true

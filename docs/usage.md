@@ -102,6 +102,36 @@ file picker. Each file is captured at its working-copy state; re-adding a file
 already under review captures nothing new. A refresh re-reads the same set from
 disk.
 
+## Letting an agent react to your comments
+
+`wiff mcp` is an [MCP](https://modelcontextprotocol.io/) server over stdio for
+agent hosts that support the MCP Events extension in push mode, such as
+OpenCode. It offers one event, `comments_changed`, which fires when you create,
+edit, resolve, reopen, delete, or set a verdict on comments in a review. An
+automation in the host can turn each event into a prompt, so an agent answers
+your comments as soon as you save them in the TUI, without you telling it to.
+
+Register the server in the repository you review:
+
+```sh
+opencode mcp add wiff -- wiff mcp
+```
+
+- Only your own changes fire the event by default. The agent's replies, written
+  with `--agent`, don't, so it doesn't react to itself.
+- Saves made in quick succession arrive as one event, sent once the review has
+  been quiet for two seconds.
+- An event names the session and the comments that changed, and counts the
+  threads still open. It carries no comment text: the agent reads that with
+  `wiff render`.
+- The server watches the active session when the host subscribes. Start a new
+  review and the host needs to subscribe again.
+- A host that reconnects with its saved position gets the changes it missed
+  while it was away.
+
+The server adds nothing to the agent's context: it has no tools and no
+instructions.
+
 ## Session lifetime
 
 A session outlives a single sitting so you and your agent can iterate on it.

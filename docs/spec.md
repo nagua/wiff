@@ -339,6 +339,18 @@ through the append + lock path.
   raw log remains available by reading the JSONL directly.
 - `wiff comment add` lets an agent contribute comments, setting its author name
   and `--author-kind agent`.
+- `wiff mcp` serves MCP over stdio with the Events extension
+  (`io.modelcontextprotocol/events`) in push mode. Its one event type,
+  `comments_changed`, reports comment creates, edits, resolves, reopens,
+  withdrawals, and verdicts by the subscribed author kinds (humans by default),
+  leaving out forge imports, sync bookkeeping, and re-anchors. A burst of
+  appends is debounced into one event once the log has been quiet for two
+  seconds. The payload names the session, the changed comments by number and
+  ULID, and the count of open threads, but no comment text. The cursor is the
+  session id and the next `seq` to read, so a client resuming from a saved
+  cursor replays from the append-only log; a cursor for another session, past
+  the end, or before a `maxAgeMs` floor restarts later and reports
+  `truncated`. The server offers no tools and no instructions.
 - `wiff skill-path` writes the bundled agent skill into the data directory and
   prints the path to its `SKILL.md`. The skill documents, for an agent: how to
   select the session for the cwd, how to read a review with `wiff render`, and
