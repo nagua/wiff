@@ -204,6 +204,11 @@ pub struct Document {
     /// its content area, which bounds how far the view scrolls right. Zero when
     /// content wraps or every line fits.
     pub overflow: usize,
+    /// How many columns each row's unwrapped content runs past the edge of its
+    /// content area, parallel to `lines`: the scroll that brings the row's end
+    /// to the right edge. A side-by-side row takes its longer column. Zero for
+    /// rows that fit, wrapped rows, and rows that are not content.
+    pub row_overflow: Vec<usize>,
 }
 
 /// The per-column visible text of a side-by-side content row.
@@ -575,6 +580,7 @@ impl Document {
         self.rails.push(Vec::new());
         self.row_columns.push(None);
         self.box_columns.push(None);
+        self.row_overflow.push(0);
     }
 
     /// Append a side-by-side content row, recording its two column text runs so
@@ -594,9 +600,19 @@ impl Document {
     }
 
     /// Widen the recorded overflow to cover an unwrapped content line `len`
-    /// columns long shown in a content area `width` columns wide.
-    fn note_overflow(&mut self, len: usize, width: usize) {
-        self.overflow = self.overflow.max(len.saturating_sub(width));
+    /// columns long shown in a content area `width` columns wide, returning
+    /// how far that line overflows so the caller can record it on its row.
+    fn note_overflow(&mut self, len: usize, width: usize) -> usize {
+        let over = len.saturating_sub(width);
+        self.overflow = self.overflow.max(over);
+        over
+    }
+
+    /// Record that the last pushed row's content overflows by `over` columns.
+    fn set_last_overflow(&mut self, over: usize) {
+        if let Some(slot) = self.row_overflow.last_mut() {
+            *slot = over;
+        }
     }
 }
 
@@ -944,6 +960,7 @@ impl DiffView {
             mode: layout.mode,
             show_line_numbers: layout.show_line_numbers,
             overflow: 0,
+            row_overflow: Vec::new(),
         };
         let placement = Placement::new(diff, comments, origins);
         if review_row {
@@ -1251,11 +1268,12 @@ impl DiffView {
             if let Some(n) = lineno {
                 first_row.entry((side, n.get())).or_insert(doc.rows.len());
             }
-            if let ContentFit::Scroll(_) = fit
-                && width > 0
-            {
-                doc.note_overflow(line.text.chars().count(), content_width);
-            }
+            let over = match fit {
+                ContentFit::Scroll(_) if width > 0 => {
+                    doc.note_overflow(line.text.chars().count(), content_width)
+                }
+                _ => 0,
+            };
             let (fill, rows) = self.content_rows(
                 line,
                 highlighted,
@@ -1272,6 +1290,7 @@ impl DiffView {
                     text,
                     rendered,
                 );
+                doc.set_last_overflow(over);
             }
             line_end[line_index] = doc.rows.len();
         }
@@ -1412,8 +1431,10 @@ impl DiffView {
             self.push_column_comments(doc, e, pair.left, Side::Before);
             self.push_column_comments(doc, e, pair.right, Side::After);
 
-            let left_rows = self.column_side(doc, e, pair.left, Side::Before, geo.left);
-            let right_rows = self.column_side(doc, e, pair.right, Side::After, geo.right);
+            let (left_rows, left_over) =
+                self.column_side(doc, e, pair.left, Side::Before, geo.left);
+            let (right_rows, right_over) =
+                self.column_side(doc, e, pair.right, Side::After, geo.right);
             let height = left_rows.len().max(right_rows.len()).max(1);
 
             let start = doc.rows.len();
@@ -1459,6 +1480,7 @@ impl DiffView {
                         right: right_text,
                     },
                 );
+                doc.set_last_overflow(left_over.max(right_over));
             }
             let end = doc.rows.len();
             if let Some(i) = pair.left {
@@ -1508,8 +1530,9 @@ impl DiffView {
     /// content bounded to the column (wrapped when the layout wraps, else
     /// scrolled and clipped), and background padding to the column's right edge
     /// so the row tint reaches the divider. Returns each display row's spans and
-    /// its plain text, which is only the visible part of a clipped line. An
-    /// unwrapped line wider than the column is noted in `doc`'s overflow.
+    /// its plain text, which is only the visible part of a clipped line, along
+    /// with how far the unwrapped line overflows the column. An unwrapped line
+    /// wider than the column is noted in `doc`'s overflow.
     fn column_side(
         &self,
         doc: &mut Document,
@@ -1517,8 +1540,10 @@ impl DiffView {
         idx: Option<usize>,
         side: Side,
         col_width: usize,
-    ) -> Vec<(Vec<Span<'static>>, String)> {
-        let Some(i) = idx else { return Vec::new() };
+    ) -> (Vec<(Vec<Span<'static>>, String)>, usize) {
+        let Some(i) = idx else {
+            return (Vec::new(), 0);
+        };
         let line = &e.hunk.lines[i];
         let (number, map) = match side {
             Side::Before => (line.old_lineno, e.before),
@@ -1543,16 +1568,14 @@ impl DiffView {
         let blank_gutter = Span::styled(" ".repeat(column_gutter_width(show)), gutter_style);
         let content_width = ColumnGeometry::content_width(col_width, show);
         let content = Line::from(content);
-        let visual = if e.layout.wrap_content {
-            wrap_line(&content, content_width)
+        let (visual, over) = if e.layout.wrap_content {
+            (wrap_line(&content, content_width), 0)
         } else {
-            doc.note_overflow(line.text.chars().count(), content_width);
-            vec![clip_line(
-                &skip_columns(&content, e.layout.scroll_x),
-                content_width,
-            )]
+            let over = doc.note_overflow(line.text.chars().count(), content_width);
+            let clipped = clip_line(&skip_columns(&content, e.layout.scroll_x), content_width);
+            (vec![clipped], over)
         };
-        visual
+        let rows = visual
             .into_iter()
             .enumerate()
             .map(|(row, visual)| {
@@ -1570,7 +1593,8 @@ impl DiffView {
                 }
                 (spans, text)
             })
-            .collect()
+            .collect();
+        (rows, over)
     }
 
     /// Draw each line comment's anchor rail into `doc.rails`. A comment's rail

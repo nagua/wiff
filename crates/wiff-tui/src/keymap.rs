@@ -180,6 +180,8 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         (Action::ScrollLineUp, vec![chord("ctrl-y")]),
         (Action::ScrollLeft, vec![chord("h"), chord("left")]),
         (Action::ScrollRight, vec![chord("l"), chord("right")]),
+        (Action::ScrollLineStart, vec![chord("^")]),
+        (Action::ScrollLineEnd, vec![chord("$")]),
         (Action::Top, vec![chord("g"), chord("<"), chord("home")]),
         (Action::Bottom, vec![chord("G"), chord(">"), chord("end")]),
         (Action::NextFile, vec![chord(".")]),
@@ -264,6 +266,8 @@ mod tests {
         // h and l scroll sideways, as in vim, which moves help off h.
         wince::assert_eq!(review("h"), Resolution::Action(Action::ScrollLeft));
         wince::assert_eq!(review("l"), Resolution::Action(Action::ScrollRight));
+        wince::assert_eq!(review("^"), Resolution::Action(Action::ScrollLineStart));
+        wince::assert_eq!(review("$"), Resolution::Action(Action::ScrollLineEnd));
         wince::assert_eq!(review("f1"), Resolution::Action(Action::Help));
         wince::assert_eq!(review("ctrl-p"), Resolution::Action(Action::CommandPalette));
         wince::assert_eq!(review("esc"), Resolution::Action(Action::CancelComment));

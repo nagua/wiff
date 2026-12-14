@@ -385,7 +385,8 @@ reassignable and keeps the update logic small.
   comments. On a comment, `r` replies (threading beneath it), `e` edits, `x`
   resolves, and `d` withdraws. `ctrl-r` refreshes (see Version comparison and
   refresh), mirroring `ctrl-s` for save. `h` and `l` (and the left and right arrows)
-  scroll clipped lines sideways, as in vim; `f1` opens the help overlay.
+  scroll clipped lines sideways, and `^` and `$` jump to a line's start and
+  end, as in vim; `f1` opens the help overlay.
   `ctrl-p` opens the command palette, a modal list of every review-view action
   by description with its bound keys beside it. It opens already filtering, so
   typing narrows it at once and `esc` closes it; `enter` runs the highlighted
@@ -459,6 +460,8 @@ which cannot be recaptured once the TUI owns the terminal.
   `scroll_left` and `scroll_right` actions shift the content columns sideways
   in steps of eight, leaving the gutter in place, and stop once the widest
   line's end meets the right edge; side-by-side columns shift together.
+  `scroll_line_start` returns to the first column, and `scroll_line_end`
+  scrolls just far enough to end the cursor's line at the right edge.
   Wrapping reuses the same column-wrapper that wraps comment bodies: a wrapped
   line keeps its gutter on the first row and indents each continuation under the
   code, reflowing when the terminal is resized. A reflow keeps the cursor on its

@@ -27,6 +27,8 @@ a sequence pressed in turn (`g g`).
 | `ctrl-y` | Scroll up one line | `scroll_line_up` |
 | `h`, `left` | Scroll left | `scroll_left` |
 | `l`, `right` | Scroll right | `scroll_right` |
+| `^` | Scroll to the start of the line | `scroll_line_start` |
+| `$` | Scroll to the end of the line | `scroll_line_end` |
 | `g`, `<`, `home` | Jump to the top | `top` |
 | `G`, `>`, `end` | Jump to the bottom | `bottom` |
 | `.` | Next file | `next_file` |

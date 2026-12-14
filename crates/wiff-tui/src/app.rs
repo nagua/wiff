@@ -1094,16 +1094,34 @@ impl App {
     /// there is nothing to scroll. Passes through when no review is being
     /// edited.
     fn scroll_horizontally(&mut self, action: Action, step: isize) -> Update {
+        self.scroll_to_column(action, self.scroll_x.saturating_add_signed(step))
+    }
+
+    /// Scroll clipped content so the end of the cursor's line meets the right
+    /// edge, or back to the start for a line that fits. Does nothing when the
+    /// cursor is not on a content line.
+    fn scroll_to_line_end(&mut self, action: Action) -> Update {
+        match self.view.get(self.cursor) {
+            Some(ViewRow::Row(row)) if self.document.rows[*row].kind.is_content() => {
+                self.scroll_to_column(action, self.document.row_overflow[*row])
+            }
+            _ if self.review.is_none() => Update::Passed(action),
+            _ => Update::Handled,
+        }
+    }
+
+    /// Scroll clipped content so `target` leading columns are out of view,
+    /// clamped to where the widest line's end meets the right edge. Wrapped
+    /// content already fits the width, so there is nothing to scroll. Passes
+    /// `action` through when no review is being edited.
+    fn scroll_to_column(&mut self, action: Action, target: usize) -> Update {
         if self.review.is_none() {
             return Update::Passed(action);
         }
         if self.wrap {
             return Update::Handled;
         }
-        let target = self
-            .scroll_x
-            .saturating_add_signed(step)
-            .min(self.document.overflow);
+        let target = target.min(self.document.overflow);
         if target != self.scroll_x {
             self.scroll_x = target;
             self.reflow();
@@ -1170,6 +1188,8 @@ impl App {
                     | Action::CancelComment
                     | Action::ScrollLeft
                     | Action::ScrollRight
+                    | Action::ScrollLineStart
+                    | Action::ScrollLineEnd
                     | Action::CommandPalette
             ))
         {
@@ -1190,6 +1210,8 @@ impl App {
             Action::ScrollRight => {
                 return self.scroll_horizontally(action, HORIZONTAL_SCROLL_STEP);
             }
+            Action::ScrollLineStart => return self.scroll_to_column(action, 0),
+            Action::ScrollLineEnd => return self.scroll_to_line_end(action),
             Action::Top => self.move_to(0),
             Action::Bottom => self.move_to(self.last_view()),
             Action::NextFile => self.jump_forward(Landmark::File),
@@ -4260,6 +4282,8 @@ fn is_navigation(action: Action) -> bool {
             | Action::ScrollLineUp
             | Action::ScrollLeft
             | Action::ScrollRight
+            | Action::ScrollLineStart
+            | Action::ScrollLineEnd
             | Action::Top
             | Action::Bottom
             | Action::NextFile
@@ -5446,6 +5470,89 @@ mod tests {
             "    1    1   short\n",
             "         2 + 0123456789abcdefghijklmnopqr\n",
             "             stuvwxyzABCDEFGHIJ\n",
+        );
+    }
+
+    /// A review of one plain-text file with two added lines of different widths,
+    /// both wider than the content column of a [`TEST_WIDTH`] view.
+    fn two_wide_lines_review() -> Review {
+        let diff = Diff {
+            files: vec![file(
+                "notes.txt",
+                FileStatus::Added,
+                &[
+                    (LineKind::Added, "0123456789abcdefghijklmnopqrstuvwxyz", 1),
+                    (
+                        LineKind::Added,
+                        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP",
+                        2,
+                    ),
+                ],
+            )],
+        };
+        Review::new(
+            DiffView::new(theme()).unwrap(),
+            diff,
+            Author {
+                name: "wez".to_string(),
+                kind: AuthorKind::Human,
+            },
+            0,
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn scrolling_to_the_line_end_brings_the_cursor_lines_end_to_the_edge() {
+        // The cursor's line is shorter than the widest, so `$` scrolls only far
+        // enough to end it at the right edge rather than to the widest line's
+        // end; `^` then returns to the start of the lines.
+        let mut app = App::reviewing(two_wide_lines_review(), 12, &theme())
+            .with_diff_mode(DiffMode::Unified, 0);
+        app.set_width(TEST_WIDTH);
+        app.update(Action::Bottom);
+        app.update(Action::LineUp);
+        app.update(Action::ScrollLineEnd);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            " Review [press c here to draft the review comment] [press e to write the description]\n",
+            " added  notes.txt\n",
+            " @@ -1,2 +1,2 @@\n",
+            ">        1 + 89abcdefghijklmnopqrstuvwxyz\n",
+            "         2 + 89abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP\n",
+        );
+
+        app.update(Action::ScrollLineStart);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, TEST_WIDTH),
+            " Review [press c here to draft the review comment] [press e to write the description]\n",
+            " added  notes.txt\n",
+            " @@ -1,2 +1,2 @@\n",
+            ">        1 + 0123456789abcdefghijklmnopqrstuvwxyz\n",
+            "         2 + 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP\n",
+        );
+    }
+
+    #[test]
+    fn scrolling_to_the_line_end_in_side_by_side_follows_the_longer_column() {
+        // An added line has only its after column, so `$` brings that column's
+        // end to its right edge.
+        let mut app = App::reviewing(two_wide_lines_review(), 12, &theme())
+            .with_diff_mode(DiffMode::SideBySide, 0);
+        app.set_width(60);
+        app.update(Action::Bottom);
+        app.update(Action::ScrollLineEnd);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            plain_with_cursor(&app, 60),
+            " Review [press c here to draft the review comment] [press e to write the description]\n",
+            " added  notes.txt\n",
+            " @@ -1,2 +1,2 @@\n",
+            "                              │   1 + tuvwxyz\n",
+            ">                             │   2 + tuvwxyzABCDEFGHIJKLMNOP\n",
         );
     }
 

@@ -188,6 +188,10 @@ declare_actions! {
         ScrollLeft,
         /// Scroll right
         ScrollRight,
+        /// Scroll to the start of the line
+        ScrollLineStart,
+        /// Scroll to the end of the line
+        ScrollLineEnd,
         /// Jump to the top
         Top,
         /// Jump to the bottom
@@ -379,6 +383,8 @@ mod tests {
             "  scroll_line_up = Scroll up one line\n",
             "  scroll_left = Scroll left\n",
             "  scroll_right = Scroll right\n",
+            "  scroll_line_start = Scroll to the start of the line\n",
+            "  scroll_line_end = Scroll to the end of the line\n",
             "  top = Jump to the top\n",
             "  bottom = Jump to the bottom\n",
             "  next_file = Next file\n",

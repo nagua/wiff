@@ -11,7 +11,8 @@ the in-app help overlay.
 
 - `j` / `k` or the up and down arrows scroll a line; `space` / `b` page.
 - `h` / `l` or the left and right arrows scroll sideways when line wrapping is
-  off, so a clipped line can be read to its end.
+  off, so a clipped line can be read to its end; `^` scrolls back to the start
+  and `$` to the end of the cursor's line.
 - `g` / `G` jump to the top (the review summary) or the bottom.
 - `,` / `.` move to the previous/next file, `[` / `]` to the previous/next hunk,
   and `{` / `}` to the previous/next comment.
