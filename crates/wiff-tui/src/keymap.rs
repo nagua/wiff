@@ -222,6 +222,7 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         (Action::CompareVersions, vec![chord("V")]),
         (Action::OpenInEditor, vec![chord("o")]),
         (Action::Suspend, vec![chord("ctrl-z")]),
+        (Action::CommandPalette, vec![chord("ctrl-p")]),
         (Action::Help, vec![chord("f1")]),
         (Action::Quit, vec![chord("q")]),
     ]
@@ -264,6 +265,7 @@ mod tests {
         wince::assert_eq!(review("h"), Resolution::Action(Action::ScrollLeft));
         wince::assert_eq!(review("l"), Resolution::Action(Action::ScrollRight));
         wince::assert_eq!(review("f1"), Resolution::Action(Action::Help));
+        wince::assert_eq!(review("ctrl-p"), Resolution::Action(Action::CommandPalette));
         wince::assert_eq!(review("esc"), Resolution::Action(Action::CancelComment));
 
         let editor = |text: &str| map.resolve(&presses(text), Scope::EDITOR);

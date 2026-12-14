@@ -346,8 +346,8 @@ mod tests {
         #[rustfmt::skip]
         wince::snapshot_str!(
             dump(&help.lines(help.width())),
-            "<#333333|#222222|->  o                      <#444444|#222222|->  Open the file in your editor           \n",
             "<#333333|#222222|->  ctrl-z                 <#444444|#222222|->  Suspend to the shell                   \n",
+            "<#333333|#222222|->  ctrl-p                 <#444444|#222222|->  Open the command palette               \n",
             "<#333333|#222222|->  f1                     <#444444|#222222|->  Show this help                         \n",
             "<#333333|#222222|->  q                      <#444444|#222222|->  Quit                                   \n",
             "<-|#222222|->                                                                  \n",

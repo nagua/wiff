@@ -284,6 +284,10 @@ declare_actions! {
         OpenInEditor,
         /// Suspend to the shell
         Suspend,
+        // The palette lists the review actions to run by name, so it belongs
+        // to the review view; the comment editor keeps its own keys.
+        /// Open the command palette
+        CommandPalette @ Scope::REVIEW,
         /// Show this help
         Help,
         /// Quit
@@ -353,6 +357,7 @@ mod tests {
                 Action::ScrollLineUp,
                 Action::SubmitComment,
                 Action::DetachEditor,
+                Action::CommandPalette,
             ]
         );
     }
@@ -422,6 +427,7 @@ mod tests {
             "  compare_versions = Compare against an earlier version\n",
             "  open_in_editor = Open the file in your editor\n",
             "  suspend = Suspend to the shell\n",
+            "  command_palette = Open the command palette\n",
             "  help = Show this help\n",
             "  quit = Quit\n",
             "  quit_keep = Quit and keep the session\n",

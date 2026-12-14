@@ -134,6 +134,9 @@ struct Filter {
     /// Whether the reviewer has entered filter input mode with `/`. Until then
     /// the picker navigates with the motion keys and hides the prompt.
     active: bool,
+    /// Whether the picker opened in filter mode and stays there, so escape
+    /// closes it rather than returning to navigation.
+    pinned: bool,
     haystacks: Vec<Haystack>,
     matcher: Matcher,
     hint: String,
@@ -225,11 +228,34 @@ impl<Ctx> Picker<Ctx> {
         self.filter = Some(Filter {
             query: String::new(),
             active: false,
+            pinned: false,
             haystacks,
             matcher: Matcher::new(Config::DEFAULT),
             hint: filter_hint.to_string(),
         });
         self
+    }
+
+    /// Open this picker already filtering and keep it there, for a list meant to
+    /// be searched by typing rather than walked: the prompt shows at once, every
+    /// printable key narrows the rows, and escape closes the picker instead of
+    /// returning to navigation. `filter_hint` names the keys shown along the
+    /// bottom, which is the only hint such a picker ever shows.
+    pub fn filter_first(self, filter_hint: &str) -> Self {
+        let mut picker = self.filterable(filter_hint);
+        // Navigation mode never shows, so its hint must not widen the modal.
+        picker.hint = filter_hint.to_string();
+        if let Some(filter) = picker.filter.as_mut() {
+            filter.active = true;
+            filter.pinned = true;
+        }
+        picker
+    }
+
+    /// Whether the picker stays in filter mode until it closes, so escape
+    /// cancels it rather than returning to navigation.
+    pub fn filter_pinned(&self) -> bool {
+        self.filter.as_ref().is_some_and(|filter| filter.pinned)
     }
 
     /// Undo this picker's live previews on cancel by restoring `rollback`, a
@@ -261,8 +287,12 @@ impl<Ctx> Picker<Ctx> {
     }
 
     /// Leave filter mode, clearing the query and widening the list back to every
-    /// row with the highlight on the first. Does nothing when not filtering.
+    /// row with the highlight on the first. Does nothing when not filtering or
+    /// when the filter is [pinned](Self::filter_first).
     pub fn end_filter(&mut self) {
+        if self.filter_pinned() {
+            return;
+        }
         if let Some(filter) = self.filter.as_mut() {
             filter.active = false;
             filter.query.clear();

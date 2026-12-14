@@ -3,8 +3,9 @@
 Every review opens in the same terminal UI, whatever its source. It scrolls like
 `less`, with review actions layered on top. This page describes moving around,
 switching the diff layout, and annotating; for the full list of keys and how to
-rebind them, see [Key bindings](keybindings.md). Press `f1` while browsing the
-review for the in-app help overlay.
+rebind them, see [Key bindings](keybindings.md). Press `ctrl-p` while browsing
+the review to search every action by name in the command palette, or `f1` for
+the in-app help overlay.
 
 ## Navigation
 

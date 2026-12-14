@@ -664,7 +664,9 @@ where
             // arrows still move the highlight through the narrowed rows.
             match press.key {
                 Key::Enter => app.picker_activate(),
-                Key::Escape if app.picker_filtering() => app.picker_end_filter(),
+                Key::Escape if app.picker_filtering() && !app.picker_filter_pinned() => {
+                    app.picker_end_filter()
+                }
                 Key::Escape => app.picker_cancel(),
                 Key::Backspace if app.picker_filtering() => app.picker_pop_query(),
                 Key::Char('/')
@@ -690,33 +692,11 @@ where
                 }
             }
         } else if let Some(action) = input.press(press) {
-            // Refresh and save are handed to the host: refresh recaptures and
-            // reloads the app in place, save commits the pending drafts. Suspend
-            // the loop handles itself, stopping the process and repainting on
-            // resume.
-            match app.update(action) {
-                Update::Passed(Action::Refresh) => {
-                    // A forge fetch blocks the loop on the network, so paint its
-                    // busy modal before the round-trip; a local refresh has none
-                    // and paints nothing.
-                    if app.begin_refresh_working() {
-                        draw(terminal, &mut app)?;
-                    }
-                    (hooks.refresh)(&mut app);
-                    app.end_working();
-                }
-                Update::Passed(Action::Save) => (hooks.save)(&mut app),
-                Update::Passed(Action::Publish) => {
-                    (hooks.publish)(&mut app, PublishStep::Requested)
-                }
-                Update::Passed(Action::Suspend) => {
-                    suspend()?;
-                    // The alternate screen comes back blank on resume, so
-                    // discard the prior frame and repaint the whole view.
-                    terminal.clear()?;
-                }
-                _ => {}
-            }
+            run_action(terminal, &mut app, &mut hooks, action)?;
+        }
+        // An action chosen from the command palette runs just as its key would.
+        if let Some(action) = app.take_pending_action() {
+            run_action(terminal, &mut app, &mut hooks, action)?;
         }
         // A version chosen from the compare picker is reconstructed and shown in
         // place by the host, which reads the journalled diffs off disk.
@@ -766,6 +746,44 @@ where
             (hooks.sync)(&mut app);
         }
     }
+}
+
+/// Run a resolved review `action`, from a pressed key or the command palette.
+/// The app handles most actions itself. Refresh and save are handed to the
+/// host: refresh recaptures and reloads the app in place, save commits the
+/// pending drafts. Suspend the loop handles itself, stopping the process and
+/// repainting on resume.
+fn run_action<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    hooks: &mut Hooks,
+    action: Action,
+) -> io::Result<()>
+where
+    io::Error: From<B::Error>,
+{
+    match app.update(action) {
+        Update::Passed(Action::Refresh) => {
+            // A forge fetch blocks the loop on the network, so paint its busy
+            // modal before the round-trip; a local refresh has none and paints
+            // nothing.
+            if app.begin_refresh_working() {
+                draw(terminal, app)?;
+            }
+            (hooks.refresh)(app);
+            app.end_working();
+        }
+        Update::Passed(Action::Save) => (hooks.save)(app),
+        Update::Passed(Action::Publish) => (hooks.publish)(app, PublishStep::Requested),
+        Update::Passed(Action::Suspend) => {
+            suspend()?;
+            // The alternate screen comes back blank on resume, so discard the
+            // prior frame and repaint the whole view.
+            terminal.clear()?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A live terminal in raw mode on the alternate screen, restored on drop so the
@@ -922,6 +940,71 @@ mod tests {
             "@@ -1,1 +1,1 @@               \n",
             "   1    1   let x = 1;        \n",
             "src/lib.rs         0 open  50%\n",
+        );
+    }
+
+    #[test]
+    fn the_command_palette_lists_actions_with_their_keys() {
+        let diff = Diff {
+            files: vec![file(
+                "src/lib.rs",
+                FileStatus::Modified,
+                &[(LineKind::Context, "let x = 1;", 1)],
+            )],
+        };
+        let document = DiffView::new(theme()).expect("view").render(&diff);
+        let mut app = App::new(document, 0, &theme());
+        app.update(Action::CommandPalette);
+        // The palette opens filtering, its prompt already showing, over every
+        // review action described beside its keys.
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            screen(80, 12, app),
+            "modified┌Command palette──────────────────────────────────────────────┐         \n",
+            "@@ -1,1 │> █                                                          │         \n",
+            "   1    │> Move down one line                  down, j                █         \n",
+            "        │  Move up one line                    up, k                  ║         \n",
+            "        │  Scroll down one page                space, ctrl-f, pagedown║         \n",
+            "        │  Scroll up one page                  b, ctrl-b, pageup      ║         \n",
+            "        │  Scroll down half a page             ctrl-d                 ║         \n",
+            "        │  Scroll up half a page               ctrl-u                 ║         \n",
+            "        │                                                             │         \n",
+            "        │  type to filter  up/down move  enter run  esc cancel        │         \n",
+            "        └─────────────────────────────────────────────────────────────┘         \n",
+            "src/lib.rs                                                          0 open  100%\n",
+        );
+    }
+
+    #[test]
+    fn the_command_palette_narrows_to_the_typed_query() {
+        let diff = Diff {
+            files: vec![file(
+                "src/lib.rs",
+                FileStatus::Modified,
+                &[(LineKind::Context, "let x = 1;", 1)],
+            )],
+        };
+        let document = DiffView::new(theme()).expect("view").render(&diff);
+        let mut app = App::new(document, 0, &theme());
+        app.update(Action::CommandPalette);
+        for ch in "wrap".chars() {
+            app.picker_push_query(ch);
+        }
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            screen(80, 12, app),
+            "modified  src/lib.rs                                                            \n",
+            "@@ -1,1 +1,1 @@                                                                 \n",
+            "   1    ┌Command palette──────────────────────────────────────────────┐         \n",
+            "        │> wrap█                                                      │         \n",
+            "        │> Toggle line wrapping                w                      │         \n",
+            "        │                                                             │         \n",
+            "        │  type to filter  up/down move  enter run  esc cancel        │         \n",
+            "        └─────────────────────────────────────────────────────────────┘         \n",
+            "                                                                                \n",
+            "                                                                                \n",
+            "                                                                                \n",
+            "src/lib.rs                                                          0 open  100%\n",
         );
     }
 

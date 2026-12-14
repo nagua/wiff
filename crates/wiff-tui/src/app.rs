@@ -28,7 +28,7 @@ use wiff_core::record::{CommentTarget, Confidence, RecordBody};
 use wiff_core::review::CommentState;
 use wiff_diff::{Diff, LineNo, LiveHighlighter, Rgb, Side};
 
-use crate::action::{Action, Scope};
+use crate::action::{ACTION_GROUPS, Action, Scope};
 use crate::compose::{Compose, ComposeKind, Scroll};
 use crate::exit::{Exit, ExitDefault, ExitPlan, plan_exit};
 use crate::help::{Help, HelpColors};
@@ -434,6 +434,46 @@ fn comment_preview(body: &str) -> String {
 
 /// A color theme in the modal list, named by its syntax theme, so choosing it
 /// recolors the whole view to match.
+/// A command palette row: an action named by its description, padded to a
+/// shared column, then the keys bound to it, so the palette doubles as a
+/// searchable key reference. Choosing it runs the action as if its key were
+/// pressed.
+struct PaletteRow {
+    action: Action,
+    /// The description padded to the widest one in the palette, so the keys
+    /// line up in a column after it.
+    description: String,
+    /// The bound chords joined with commas, empty for an unbound action.
+    keys: String,
+    /// The color the keys are painted in, set apart from the description.
+    keys_color: Rgb,
+}
+
+impl PickerRow<App> for PaletteRow {
+    fn label(&self) -> String {
+        format!("{}{}", self.description, self.keys)
+    }
+
+    fn styled(&self) -> Option<Vec<RowSpan>> {
+        Some(vec![
+            RowSpan {
+                text: self.description.clone(),
+                color: None,
+                strikethrough: false,
+            },
+            RowSpan {
+                text: self.keys.clone(),
+                color: Some(self.keys_color),
+                strikethrough: false,
+            },
+        ])
+    }
+
+    fn activate(self: Box<Self>, app: &mut App) {
+        app.pending_action = Some(self.action);
+    }
+}
+
 struct ThemeRow {
     name: String,
 }
@@ -557,6 +597,10 @@ pub struct App {
     picker: Option<Picker<App>>,
     /// The open help overlay, present while the reviewer is reading it.
     help: Option<Help>,
+    /// The action chosen from the command palette, present until the host
+    /// takes it to run exactly as if its key had been pressed, so actions the
+    /// host performs (save, refresh, suspend) work from the palette too.
+    pending_action: Option<Action>,
     /// The open error notice, present while the reviewer is reading it.
     notice: Option<Notice>,
     /// The pull request the reviewer last chose to publish to, remembered from
@@ -698,6 +742,7 @@ impl App {
             exit: None,
             picker: None,
             help: None,
+            pending_action: None,
             notice: None,
             publish_target: None,
             working: None,
@@ -1113,8 +1158,9 @@ impl App {
         self.active_search = None;
         self.search_note = None;
         // Movement extends a live selection; other actions abandon it, except
-        // the ones that start, consume, or cancel it below, and a horizontal
-        // scroll, which moves no row.
+        // the ones that start, consume, or cancel it below, a horizontal
+        // scroll, which moves no row, and opening the command palette, whose
+        // chosen action decides for itself.
         let extends = Self::extends_selection(action);
         if !(extends
             || matches!(
@@ -1124,6 +1170,7 @@ impl App {
                     | Action::CancelComment
                     | Action::ScrollLeft
                     | Action::ScrollRight
+                    | Action::CommandPalette
             ))
         {
             self.selection = None;
@@ -1165,6 +1212,7 @@ impl App {
             Action::PickComment => self.open_comment_picker(),
             Action::PickTheme => self.open_theme_picker(),
             Action::Help => self.open_help(),
+            Action::CommandPalette => self.open_command_palette(),
             Action::CompareVersions => self.open_compare_picker(),
             Action::AddFile => self.request_add_file(),
             Action::ResolveComment => return self.resolve_comment(),
@@ -2534,6 +2582,13 @@ impl App {
         self.picker.as_ref().is_some_and(Picker::filtering)
     }
 
+    /// Whether the open modal list stays in filter mode until it closes, so the
+    /// host lets escape cancel it rather than return to navigation. False when
+    /// no list is open.
+    pub fn picker_filter_pinned(&self) -> bool {
+        self.picker.as_ref().is_some_and(Picker::filter_pinned)
+    }
+
     /// Enter filter mode on the open list, revealing the prompt. Does nothing
     /// when no list is open or it cannot be filtered.
     pub fn picker_begin_filter(&mut self) {
@@ -2597,6 +2652,72 @@ impl App {
         if let Some(picker) = self.picker.take() {
             picker.cancel(self);
         }
+    }
+
+    /// Open the command palette: every action the review view runs, by
+    /// description with its bound keys beside it, already filtering so typing
+    /// narrows the list at once. Choosing a row runs its action as if its key
+    /// had been pressed, which also reaches actions left unbound.
+    fn open_command_palette(&mut self) {
+        // The palette lists what can run from the review view. It leaves out
+        // itself, the editor-only actions, and the editor's cancel, which in
+        // the review view only drops a selection.
+        let actions: Vec<Action> = ACTION_GROUPS
+            .iter()
+            .flat_map(|group| group.actions.iter().copied())
+            .filter(|action| {
+                action.scope().contains(Scope::REVIEW)
+                    && !matches!(action, Action::CommandPalette | Action::CancelComment)
+            })
+            .collect();
+        let width = actions
+            .iter()
+            .map(|action| action.description().chars().count())
+            .max()
+            .unwrap_or(0);
+        let rows: Vec<Box<dyn PickerRow<App>>> = actions
+            .into_iter()
+            .map(|action| {
+                let keys = self
+                    .keymap
+                    .chords(action)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Box::new(PaletteRow {
+                    action,
+                    description: format!("{:<width$}  ", action.description()),
+                    keys,
+                    keys_color: self.picker_colors.hint,
+                }) as Box<dyn PickerRow<App>>
+            })
+            .collect();
+        let up = self
+            .keymap
+            .primary_label(Action::LineUp)
+            .unwrap_or_default();
+        let down = self
+            .keymap
+            .primary_label(Action::LineDown)
+            .unwrap_or_default();
+        // The motion keys that are letters type into the query here, so only
+        // name the ones that still move the highlight.
+        let motion = if up.chars().count() > 1 && down.chars().count() > 1 {
+            format!("{up}/{down} move  ")
+        } else {
+            String::new()
+        };
+        let hint = format!("type to filter  {motion}enter run  esc cancel");
+        self.picker = Some(
+            Picker::new("Command palette", rows, &hint, self.picker_colors).filter_first(&hint),
+        );
+    }
+
+    /// Take the action chosen from the command palette, if any, clearing it, so
+    /// the host can run it as it runs a pressed key.
+    pub fn take_pending_action(&mut self) -> Option<Action> {
+        self.pending_action.take()
     }
 
     /// Open the help overlay, listing the bindings active in the current keymap.
@@ -5712,6 +5833,43 @@ mod tests {
                 id: BoxId::Comment(Ulid(1))
             })
         );
+    }
+
+    #[test]
+    fn the_command_palette_hands_the_chosen_action_to_the_host() {
+        // Typing narrows the palette; enter closes it and leaves the chosen
+        // action for the host to run as it would a pressed key.
+        let mut app = App::reviewing(plain_review(), 12, &theme());
+        app.update(Action::CommandPalette);
+        wince::assert_eq!(
+            (
+                app.picking(),
+                app.picker_filtering(),
+                app.picker_filter_pinned()
+            ),
+            (true, true, true)
+        );
+        for ch in "line wrap".chars() {
+            app.picker_push_query(ch);
+        }
+        app.picker_activate();
+        wince::assert_eq!(
+            (app.picking(), app.take_pending_action()),
+            (false, Some(Action::ToggleWrap))
+        );
+    }
+
+    #[test]
+    fn the_command_palette_stays_filtering_until_it_closes() {
+        // A pinned filter ignores the request to return to navigation, so the
+        // host's escape cancels the palette instead; cancelling runs nothing.
+        let mut app = App::reviewing(plain_review(), 12, &theme());
+        app.update(Action::CommandPalette);
+        app.picker_push_query('q');
+        app.picker_end_filter();
+        wince::assert_eq!((app.picking(), app.picker_filtering()), (true, true));
+        app.picker_cancel();
+        wince::assert_eq!((app.picking(), app.take_pending_action()), (false, None));
     }
 
     #[test]

@@ -5,8 +5,10 @@ use in the `[keymap]` section of the config file to rebind that action; see
 [Configuration](configuration.md#keybindings). To start from a clean slate, set
 `disable_default_keymap`.
 
-Pressing `f1` in the TUI shows your effective bindings, including any you have
-rebound.
+`ctrl-p` opens the command palette: type part of an action's name to find it,
+see the keys bound to it, and press `enter` to run it. It also reaches actions
+that have no key bound. Pressing `f1` in the TUI shows your effective bindings,
+including any you have rebound.
 
 A binding may be a single key (`j`), a modified key (`ctrl-f`, `shift-tab`), or
 a sequence pressed in turn (`g g`).
@@ -98,6 +100,7 @@ These keys act only while the comment editor is open.
 | `A` | Add a file to the review | `add_file` |
 | `V` | Compare against an earlier version | `compare_versions` |
 | `ctrl-z` | Suspend to the shell | `suspend` |
+| `ctrl-p` | Open the command palette | `command_palette` |
 | `f1` | Show the help overlay | `help` |
 | `q` | Quit | `quit` |
 | (unbound) | Quit and keep the session | `quit_keep` |
