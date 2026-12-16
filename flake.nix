@@ -52,6 +52,10 @@
               pkgs.opencode
               (pkgs.writeShellScriptBin "opencode-test" ''
                 root="''${XDG_STATE_HOME:-$HOME/.local/state}/wiff-opencode-test"
+                # The MCP servers OpenCode starts inherit its environment, and
+                # wiff finds its sessions through XDG_DATA_HOME too, so pin
+                # wiff to the real data directory before moving OpenCode's.
+                export WIFF_DATA_DIR="''${WIFF_DATA_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/wiff}"
                 export XDG_DATA_HOME="$root/data"
                 export XDG_STATE_HOME="$root/state"
                 export XDG_CACHE_HOME="$root/cache"
