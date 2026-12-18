@@ -122,7 +122,14 @@ bodies:
   resolved or removed it. Deletes are tombstones, not physical removal
   (append-only). Resolving is open to anyone; withdrawal follows the same rule
   as editing (a human may withdraw any comment, an agent only its own),
-  likewise gated at authoring rather than in the fold.
+  likewise gated at authoring rather than in the fold. Resolution reads per
+  thread: resolving a root closes its whole thread, so every reply under a
+  resolved root counts as resolved whatever its own state, while a reply
+  resolved under an open root ticks off only the point it raised. Reopening the
+  root brings each reply's own state back. This is derived where comments are
+  read, never written as extra events. "Open" counts (the TUI status line, the
+  session list, the MCP event) count open threads: roots neither resolved nor
+  withdrawn.
 - `SetDisposition`: sets or clears the approve/request-changes verdict a
   comment holds. Only the comment's author may set it. Each actor's current
   verdict is reduced from their live comments: a request for changes dominates

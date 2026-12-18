@@ -42,6 +42,11 @@ For each open thread the human started:
 3. Resolve it with `comment_resolve` once it is addressed. Leave it open when you
    need the human's answer, and ask in your reply.
 
+Resolving a thread's first comment closes the whole thread. Resolving a reply
+ticks off only that reply, for a further point raised within the thread: resolve
+such a point when you have addressed it, and the thread's first comment once the
+whole thread is done.
+
 ## Leaving review comments
 
 `comment_add` takes a `body` and exactly one target:

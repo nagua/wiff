@@ -184,7 +184,26 @@ pub struct Picker<Ctx> {
     /// The host snapshot to restore if the list is cancelled, present when the
     /// picker was given one to undo its rows' live previews.
     rollback: Option<Box<dyn PreviewRollback<Ctx>>>,
+    /// A key that narrows the list to a subset of its rows and back, present
+    /// when the picker was given one.
+    toggle: Option<Toggle>,
     colors: PickerColors,
+}
+
+/// A key that narrows a picker to a subset of its rows, such as open comments
+/// only, and widens it back when pressed again. It narrows in navigation mode,
+/// where the key is not query text, and the fuzzy filter only ever searches the
+/// rows it keeps.
+struct Toggle {
+    /// The key that flips it.
+    key: char,
+    /// What it narrows to, named in the hint, such as `open only`.
+    label: String,
+    /// Whether each row, by its index into the picker's rows, is kept while
+    /// narrowed.
+    keep: Vec<bool>,
+    /// Whether the list is narrowed now.
+    on: bool,
 }
 
 impl<Ctx> Picker<Ctx> {
@@ -208,6 +227,7 @@ impl<Ctx> Picker<Ctx> {
             note: None,
             filter: None,
             rollback: None,
+            toggle: None,
             colors,
         };
         picker.reset_matches_to_all();
@@ -264,6 +284,51 @@ impl<Ctx> Picker<Ctx> {
     pub fn with_rollback(mut self, rollback: Box<dyn PreviewRollback<Ctx>>) -> Self {
         self.rollback = Some(rollback);
         self
+    }
+
+    /// Let `key` narrow the list to the rows `keep` marks, by their index in
+    /// the rows given to [`new`](Self::new), and widen it back when pressed
+    /// again. `label` names the narrowed list in the hint, such as `open only`.
+    /// The list opens unnarrowed.
+    pub fn with_toggle(mut self, key: char, label: &str, keep: Vec<bool>) -> Self {
+        self.toggle = Some(Toggle {
+            key,
+            label: label.to_string(),
+            keep,
+            on: false,
+        });
+        self
+    }
+
+    /// The key that narrows this picker, when it has one.
+    pub fn toggle_key(&self) -> Option<char> {
+        self.toggle.as_ref().map(|toggle| toggle.key)
+    }
+
+    /// Narrow the list to its toggle's rows, or widen it back, keeping the
+    /// filter query and moving the highlight to the first row. Does nothing for
+    /// a picker without a toggle.
+    pub fn flip_toggle(&mut self) {
+        let Some(toggle) = self.toggle.as_mut() else {
+            return;
+        };
+        toggle.on = !toggle.on;
+        if self.filtering() {
+            self.refilter();
+        } else {
+            self.reset_matches_to_all();
+            self.selected = 0;
+            self.scroll_into_view();
+        }
+    }
+
+    /// Whether row `row` is shown under the toggle: always when there is none
+    /// or it is off, else when the toggle keeps it.
+    fn kept(&self, row: usize) -> bool {
+        match &self.toggle {
+            Some(toggle) if toggle.on => toggle.keep.get(row).copied().unwrap_or(false),
+            _ => true,
+        }
     }
 
     /// Whether this picker can be narrowed by a typed query, whether or not the
@@ -335,6 +400,7 @@ impl<Ctx> Picker<Ctx> {
     /// Set `matches` to every row in its original order, unfiltered.
     fn reset_matches_to_all(&mut self) {
         self.matches = (0..self.rows.len())
+            .filter(|&row| self.kept(row))
             .map(|row| RowMatch {
                 row,
                 highlights: Vec::new(),
@@ -354,12 +420,17 @@ impl<Ctx> Picker<Ctx> {
             self.reset_matches_to_all();
         } else {
             let pattern = Pattern::parse(&query, CaseMatching::Ignore, Normalization::Smart);
+            // The query searches only the rows the toggle keeps.
+            let kept: Vec<bool> = (0..self.rows.len()).map(|row| self.kept(row)).collect();
             let filter = self.filter.as_mut().expect("filter present");
             let matcher = &mut filter.matcher;
             let mut scratch = Vec::new();
             let mut positions = Vec::new();
             let mut scored: Vec<(u32, RowMatch)> = Vec::new();
             for (row, haystack) in filter.haystacks.iter().enumerate() {
+                if !kept[row] {
+                    continue;
+                }
                 positions.clear();
                 let utf32 = Utf32Str::new(&haystack.text, &mut scratch);
                 if let Some(score) = pattern.indices(utf32, matcher, &mut positions) {
@@ -580,7 +651,13 @@ impl<Ctx> Picker<Ctx> {
                 .max()
                 .unwrap_or(0)
         });
-        let hint = self.hint.chars().count();
+        // The toggle's hint changes as it flips, so the modal is wide enough
+        // for either wording.
+        let hint = [false, true]
+            .map(|on| self.navigation_hint(on).chars().count())
+            .into_iter()
+            .max()
+            .unwrap_or(0);
         // Both hints share the modal, so it must be wide enough for either.
         let filter_hint = self
             .filter
@@ -646,15 +723,28 @@ impl<Ctx> Picker<Ctx> {
         )));
         // Filter mode names its own keys; navigation mode names the movement,
         // select, and cancel keys along with the `/` that enters filter mode.
+        let navigation_hint =
+            self.navigation_hint(self.toggle.as_ref().is_some_and(|toggle| toggle.on));
         let hint = match &self.filter {
             Some(filter) if filter.active => filter.hint.as_str(),
-            _ => self.hint.as_str(),
+            _ => navigation_hint.as_str(),
         };
         lines.push(Line::from(Span::styled(
             format!("  {:<label_width$}", clip(hint, label_width)),
             Style::default().fg(color(self.colors.hint)).bg(background),
         )));
         lines
+    }
+
+    /// The key hint for navigation mode with the toggle `on` or off: the host's
+    /// hint, then the toggle's key and what pressing it does, narrowing or
+    /// widening back.
+    fn navigation_hint(&self, on: bool) -> String {
+        match &self.toggle {
+            Some(toggle) if on => format!("{}  {} show all", self.hint, toggle.key),
+            Some(toggle) => format!("{}  {} {}", self.hint, toggle.key, toggle.label),
+            None => self.hint.clone(),
+        }
     }
 
     /// The last addressable visible row, or zero when none are visible.

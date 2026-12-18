@@ -32,7 +32,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::time::Instant;
 use wiff_core::record::{Author, AuthorKind, CommentEventKind, Record, RecordBody};
-use wiff_core::review::{CommentState, fold};
+use wiff_core::review::{fold, open_threads};
 use wiff_core::session::{SessionWatcher, id_from_path, read_records};
 
 use super::Server;
@@ -376,16 +376,6 @@ impl Stream {
     fn final_result(&self) -> CustomResult {
         CustomResult::new(final_frame(self.id()))
     }
-}
-
-/// How many threads still need attention: root comments neither resolved nor
-/// withdrawn. A reply has its own resolved state, but answering a thread does
-/// not leave new work behind, so replies are not counted.
-fn open_threads(comments: &[CommentState]) -> usize {
-    comments
-        .iter()
-        .filter(|comment| comment.reply_to().is_none() && !comment.deleted && !comment.resolved)
-        .count()
 }
 
 /// The cursor naming `position`, the next `seq` to read in `session`.

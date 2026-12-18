@@ -15,7 +15,8 @@ the in-app help overlay.
   and `$` to the end of the cursor's line.
 - `g` / `G` jump to the top (the review summary) or the bottom.
 - `,` / `.` move to the previous/next file, `[` / `]` to the previous/next hunk,
-  and `{` / `}` to the previous/next comment.
+  `{` / `}` to the previous/next comment, and `(` / `)` to the previous/next
+  comment still open, skipping resolved threads.
 - `t` opens the file picker, `C` the comment picker, `T` the theme picker.
 - `/` and `?` search forward and backward; `n` / `N` repeat the search.
 - `enter` toggles a fold, `tab` toggles a comment, `H` hides all comments, `w`
@@ -46,6 +47,10 @@ view that shows it as formatted text.
 - With a comment focused, `r` replies, `e` edits, `x` resolves, and `d`
   withdraws. `a` cycles your verdict on it: first `approve`, then
   `request_changes`, then back to a plain comment with no verdict.
+- Resolving a thread's first comment closes the whole thread. Resolving a reply
+  ticks off only that reply, for a further point raised within the thread. The
+  status line counts the threads still open; `)` / `(` jump between the
+  comments still open, and `o` in the `C` picker narrows it to them.
 - In the editor, `ctrl-d` submits (moving the body into your drafts) and `esc`
   cancels. `ctrl-o` detaches the editor to float it at a screen edge, freeing
   the cursor to roam the diff for a line to reference.

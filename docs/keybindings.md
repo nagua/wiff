@@ -37,6 +37,8 @@ a sequence pressed in turn (`g g`).
 | `[` | Previous hunk | `prev_hunk` |
 | `}` | Next comment | `next_comment` |
 | `{` | Previous comment | `prev_comment` |
+| `)` | Next open comment | `next_open_comment` |
+| `(` | Previous open comment | `prev_open_comment` |
 
 ## View
 
@@ -60,6 +62,9 @@ a sequence pressed in turn (`g g`).
 | --- | --- | --- |
 | `t` | Jump to a file | `pick_file` |
 | `C` | Jump to a comment | `pick_comment` |
+
+In the comment picker, `o` narrows the list to the comments still open and
+shows all of them again.
 
 ## Comments
 

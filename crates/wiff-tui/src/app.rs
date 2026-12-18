@@ -15,7 +15,7 @@
 //! expands it, so the cursor and viewport move over a view that reflects what is
 //! actually shown rather than every underlying row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use ratatui::style::{Color, Modifier, Style};
@@ -25,7 +25,7 @@ use ulid::Ulid;
 use wiff_core::LineOrigin;
 use wiff_core::draft::EffectiveComment;
 use wiff_core::record::{CommentTarget, Confidence, RecordBody};
-use wiff_core::review::CommentState;
+use wiff_core::review::{CommentState, resolved_in_thread};
 use wiff_diff::{Diff, LineNo, LiveHighlighter, Rgb, Side};
 
 use crate::action::{ACTION_GROUPS, Action, Scope};
@@ -386,13 +386,14 @@ struct CommentMarkerColors {
 
 /// The sort key grouping comments in the picker: draft first, then open,
 /// resolved, and withdrawn. A comment with an uncommitted change reads as a
-/// draft whatever else is true of it.
-fn comment_bucket(comment: &CommentState, pending: bool) -> u8 {
+/// draft whatever else is true of it. `resolved` is whether it counts as
+/// resolved in its thread, as [`resolved_in_thread`] decides.
+fn comment_bucket(comment: &CommentState, resolved: bool, pending: bool) -> u8 {
     if pending {
         0
     } else if comment.deleted {
         3
-    } else if comment.resolved {
+    } else if resolved {
         2
     } else {
         1
@@ -1220,6 +1221,8 @@ impl App {
             Action::PrevHunk => self.jump_backward(Landmark::Hunk),
             Action::NextComment => self.jump_forward(Landmark::Comment),
             Action::PrevComment => self.jump_backward(Landmark::Comment),
+            Action::NextOpenComment => self.jump_open_comment(true),
+            Action::PrevOpenComment => self.jump_open_comment(false),
             Action::ToggleFold => self.toggle_fold(),
             Action::ToggleComment => self.toggle_comment(),
             Action::ToggleWrap => return self.toggle_wrap(),
@@ -1281,6 +1284,8 @@ impl App {
                 | Action::PrevHunk
                 | Action::NextComment
                 | Action::PrevComment
+                | Action::NextOpenComment
+                | Action::PrevOpenComment
         )
     }
 
@@ -2096,6 +2101,9 @@ impl App {
                 .collect(),
             None => return,
         };
+        // A reply under a resolved root reads as resolved with its thread.
+        let comments: Vec<CommentState> = states.values().map(|e| e.comment.clone()).collect();
+        let resolved = resolved_in_thread(&comments);
         let mut listed: Vec<(usize, EffectiveComment)> = self
             .document
             .comments
@@ -2114,7 +2122,11 @@ impl App {
         // Group by status -- draft, then open, resolved, and withdrawn -- keeping
         // each group in the order the comments appear in the document.
         listed.sort_by_key(|(position, entry)| {
-            (comment_bucket(&entry.comment, entry.pending), *position)
+            let resolved = resolved.contains(&entry.comment.id);
+            (
+                comment_bucket(&entry.comment, resolved, entry.pending),
+                *position,
+            )
         });
 
         let locations: Vec<String> = listed
@@ -2154,7 +2166,9 @@ impl App {
             .zip(&locations)
             .zip(&numbers)
             .map(|(((_, entry), location), number)| {
-                let (marker, marker_color) = self.comment_marker(&entry.comment, entry.pending);
+                let in_resolved_thread = resolved.contains(&entry.comment.id);
+                let (marker, marker_color) =
+                    self.comment_marker(&entry.comment, in_resolved_thread, entry.pending);
                 let author = entry.comment.author.name.as_str();
                 let preview = comment_preview(&entry.comment.body);
                 // The number column and its separator vanish entirely when no
@@ -2191,23 +2205,36 @@ impl App {
 
         let hint = self.picker_hint();
         let filter_hint = self.picker_filter_hint();
+        // `o` narrows the list to the comments still open, the stops `)` and
+        // `(` jump between.
+        let open: Vec<bool> = listed
+            .iter()
+            .map(|(_, entry)| !entry.comment.deleted && !resolved.contains(&entry.comment.id))
+            .collect();
         self.picker = Some(
             Picker::new("Jump to comment", rows, &hint, self.picker_colors)
-                .filterable(&filter_hint),
+                .filterable(&filter_hint)
+                .with_toggle('o', "open only", open),
         );
     }
 
     /// The two-column status marker for a comment and the color it is painted:
-    /// `*` while it has an uncommitted change, a check once resolved, `!` when
-    /// its anchor has drifted off its lines, and blank otherwise. A withdrawn
-    /// comment shows no marker, reading as struck-through text instead.
-    fn comment_marker(&self, comment: &CommentState, pending: bool) -> (&'static str, Option<Rgb>) {
+    /// `*` while it has an uncommitted change, a check once it counts as
+    /// `resolved` in its thread, `!` when its anchor has drifted off its lines,
+    /// and blank otherwise. A withdrawn comment shows no marker, reading as
+    /// struck-through text instead.
+    fn comment_marker(
+        &self,
+        comment: &CommentState,
+        resolved: bool,
+        pending: bool,
+    ) -> (&'static str, Option<Rgb>) {
         let colors = self.comment_marker_colors;
         if pending {
             ("* ", Some(colors.draft))
         } else if comment.deleted {
             ("  ", None)
-        } else if comment.resolved {
+        } else if resolved {
             ("\u{2713} ", Some(colors.muted))
         } else if matches!(
             comment.confidence,
@@ -2609,6 +2636,20 @@ impl App {
     /// no list is open.
     pub fn picker_filter_pinned(&self) -> bool {
         self.picker.as_ref().is_some_and(Picker::filter_pinned)
+    }
+
+    /// The key that narrows the open list to a subset and back, when it has
+    /// one, such as `o` for open comments only in the comment picker.
+    pub fn picker_toggle_key(&self) -> Option<char> {
+        self.picker.as_ref().and_then(Picker::toggle_key)
+    }
+
+    /// Narrow the open list to its toggle's rows, or widen it back. Does
+    /// nothing when no list is open or it has no toggle.
+    pub fn picker_flip_toggle(&mut self) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.flip_toggle();
+        }
     }
 
     /// Enter filter mode on the open list, revealing the prompt. Does nothing
@@ -4147,6 +4188,44 @@ impl App {
         }
     }
 
+    /// Move the cursor to the nearest comment after it (or before it when not
+    /// `forward`) that is still open: neither withdrawn nor resolved in its
+    /// thread, as [`resolved_in_thread`] decides. A resolved thread is skipped
+    /// whole, while an open point raised in a reply of an open thread is a stop
+    /// of its own. A comment inside a collapsed generated file is revealed, as
+    /// the plain comment jumps do.
+    fn jump_open_comment(&mut self, forward: bool) {
+        let Some(review) = self.review.as_ref() else {
+            return;
+        };
+        let comments: Vec<CommentState> = review
+            .comment_states()
+            .into_iter()
+            .map(|entry| entry.comment)
+            .collect();
+        let resolved = resolved_in_thread(&comments);
+        let open: HashSet<Ulid> = comments
+            .iter()
+            .filter(|comment| !comment.deleted && !resolved.contains(&comment.id))
+            .map(|comment| comment.id)
+            .collect();
+        let is_open = |row: usize| {
+            matches!(
+                self.document.rows[row].kind,
+                RowKind::CommentHeader { id: BoxId::Comment(id) } if open.contains(&id)
+            )
+        };
+        let from = self.cursor_doc_row();
+        let target = if forward {
+            (from + 1..self.document.rows.len()).find(|&row| is_open(row))
+        } else {
+            (0..from).rev().find(|&row| is_open(row))
+        };
+        if let Some(row) = target {
+            self.reveal_and_focus(row);
+        }
+    }
+
     /// Slide the viewport so the cursor row stays visible with a scrolloff
     /// margin of rows above and below it, as far as the ends of the view allow.
     fn scroll_into_view(&mut self) {
@@ -4292,6 +4371,8 @@ fn is_navigation(action: Action) -> bool {
             | Action::PrevHunk
             | Action::NextComment
             | Action::PrevComment
+            | Action::NextOpenComment
+            | Action::PrevOpenComment
             | Action::ToggleFold
             | Action::ToggleWrap
             | Action::ToggleLineNumbers
@@ -5838,10 +5919,119 @@ mod tests {
         #[rustfmt::skip]
         wince::snapshot_str!(
             dump_picker(&mut app),
-            "<#c0c5ce|#65737e|->> <#c0c5ce|#65737e|->  <#c0c5ce|#65737e|->#2  src/lib.rs:2  wez   why 2?<#c0c5ce|#65737e|->                \n",
-            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#1  src/lib.rs:1  opus  ok<#c0c5ce|#2b303b|->                    \n",
-            "<-|#2b303b|->                                                  \n",
-            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter\n",
+            "<#c0c5ce|#65737e|->> <#c0c5ce|#65737e|->  <#c0c5ce|#65737e|->#2  src/lib.rs:2  wez   why 2?<#c0c5ce|#65737e|->                             \n",
+            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#1  src/lib.rs:1  opus  ok<#c0c5ce|#2b303b|->                                 \n",
+            "<-|#2b303b|->                                                               \n",
+            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter  o open only\n",
+        );
+    }
+
+    /// A review of three threads. #1 is open; its reply #2 ticked off a point
+    /// raised in the thread and its reply #3 is still open. #4 is resolved,
+    /// closing its reply #5 with it though #5 was never resolved itself. #6 is
+    /// open.
+    fn threaded_review() -> Review {
+        let diff = Diff {
+            files: vec![file(
+                "src/lib.rs",
+                FileStatus::Modified,
+                &[
+                    (LineKind::Added, "one", 1),
+                    (LineKind::Added, "two", 2),
+                    (LineKind::Added, "three", 3),
+                ],
+            )],
+        };
+        let wez = ("wez", AuthorKind::Human);
+        let opus = ("opus", AuthorKind::Agent);
+        let reply = |id: u128, author, parent: u128, body: &str, resolved: bool| {
+            let mut comment = line_comment(id, author, "src/lib.rs", 1, body, resolved);
+            comment.target = CommentTarget::Comment { id: Ulid(parent) };
+            comment
+        };
+        Review::new(
+            DiffView::new(theme()).unwrap(),
+            diff,
+            Author {
+                name: "wez".to_string(),
+                kind: AuthorKind::Human,
+            },
+            0,
+            vec![
+                line_comment(1, wez, "src/lib.rs", 1, "rename this", false),
+                reply(2, opus, 1, "renamed; also a typo?", true),
+                reply(3, wez, 1, "and the test?", false),
+                line_comment(4, wez, "src/lib.rs", 2, "why two?", true),
+                reply(5, opus, 4, "explained", false),
+                line_comment(6, wez, "src/lib.rs", 3, "three?", false),
+            ],
+            None,
+        )
+    }
+
+    #[test]
+    fn a_resolved_root_closes_its_thread_while_a_reply_resolves_only_itself() {
+        // Two threads are open, #1 and #6, however many open points #1 holds.
+        // The picker marks #5 resolved with its thread and #2 resolved on its
+        // own, groups them with the resolved, and `o` narrows it to the comments
+        // still open.
+        let mut app = App::reviewing(threaded_review(), 40, &theme());
+        app.set_width(TEST_WIDTH);
+        wince::snapshot_str!(
+            status_text_at(&app, TEST_WIDTH),
+            "                              2 open  0%"
+        );
+        app.update(Action::PickComment);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            dump_picker(&mut app),
+            "<#c0c5ce|#65737e|->> <#c0c5ce|#65737e|->  <#c0c5ce|#65737e|->#1  src/lib.rs:1  wez   rename this<#c0c5ce|#65737e|->                        \n",
+            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#3  reply         wez   and the test?<#c0c5ce|#2b303b|->                      \n",
+            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#6  src/lib.rs:3  wez   three?<#c0c5ce|#2b303b|->                             \n",
+            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#2  reply         opus  renamed; also a typo?<#c0c5ce|#2b303b|->              \n",
+            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#4  src/lib.rs:2  wez   why two?<#c0c5ce|#2b303b|->                           \n",
+            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#5  reply         opus  explained<#c0c5ce|#2b303b|->                          \n",
+            "<-|#2b303b|->                                                               \n",
+            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter  o open only\n",
+        );
+        app.picker_flip_toggle();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            dump_picker(&mut app),
+            "<#c0c5ce|#65737e|->> <#c0c5ce|#65737e|->  <#c0c5ce|#65737e|->#1  src/lib.rs:1  wez   rename this<#c0c5ce|#65737e|->                        \n",
+            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#3  reply         wez   and the test?<#c0c5ce|#2b303b|->                      \n",
+            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#6  src/lib.rs:3  wez   three?<#c0c5ce|#2b303b|->                             \n",
+            "<-|#2b303b|->                                                               \n",
+            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter  o show all \n",
+        );
+    }
+
+    #[test]
+    fn the_open_comment_jumps_skip_resolved_threads_and_resolved_points() {
+        // From the top, `)` stops at #1, its open reply #3, and #6, passing the
+        // ticked-off #2 and the whole resolved thread #4; it stays put past the
+        // last, and `(` walks back the same stops.
+        let mut app = App::reviewing(threaded_review(), 40, &theme());
+        app.set_width(TEST_WIDTH);
+        let mut stops = Vec::new();
+        let mut at = |app: &App| match app.comment_at_cursor() {
+            Some(BoxId::Comment(id)) => stops.push(format!("#{}", id.0)),
+            other => stops.push(format!("{other:?}")),
+        };
+        app.update(Action::Top);
+        for _ in 0..4 {
+            app.update(Action::NextOpenComment);
+            at(&app);
+        }
+        for _ in 0..3 {
+            app.update(Action::PrevOpenComment);
+            at(&app);
+        }
+        wince::assert_eq!(
+            stops,
+            ["#1", "#3", "#6", "#6", "#3", "#1", "#1"]
+                .map(String::from)
+                .to_vec()
         );
     }
 
@@ -5915,12 +6105,12 @@ mod tests {
         #[rustfmt::skip]
         wince::snapshot_str!(
             dump_picker(&mut app),
-            "<#c0c5ce|#65737e|->> <#a3be8c|#65737e|->* <#767b84|#65737e|s>#4  src/lib.rs:4  wez   withdrawn one<#c0c5ce|#65737e|->         \n",
-            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#1  src/lib.rs:1  wez   open one<#c0c5ce|#2b303b|->              \n",
-            "<#c0c5ce|#2b303b|->  <#d08770|#2b303b|->! <#c0c5ce|#2b303b|->#3  src/lib.rs:3  wez   shifted one<#c0c5ce|#2b303b|->           \n",
-            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#2  src/lib.rs:2  opus  resolved one<#c0c5ce|#2b303b|->          \n",
-            "<-|#2b303b|->                                                  \n",
-            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter\n",
+            "<#c0c5ce|#65737e|->> <#a3be8c|#65737e|->* <#767b84|#65737e|s>#4  src/lib.rs:4  wez   withdrawn one<#c0c5ce|#65737e|->                      \n",
+            "<#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->  <#c0c5ce|#2b303b|->#1  src/lib.rs:1  wez   open one<#c0c5ce|#2b303b|->                           \n",
+            "<#c0c5ce|#2b303b|->  <#d08770|#2b303b|->! <#c0c5ce|#2b303b|->#3  src/lib.rs:3  wez   shifted one<#c0c5ce|#2b303b|->                        \n",
+            "<#c0c5ce|#2b303b|->  <#767b84|#2b303b|->✓ <#c0c5ce|#2b303b|->#2  src/lib.rs:2  opus  resolved one<#c0c5ce|#2b303b|->                       \n",
+            "<-|#2b303b|->                                                               \n",
+            "<#767b84|#2b303b|->  up/down move  enter select  esc cancel  / filter  o open only\n",
         );
     }
 

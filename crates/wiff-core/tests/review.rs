@@ -14,7 +14,8 @@ use wiff_core::record::{
     SourceKind, TipRule, VersionNumber, comment_body_marker,
 };
 use wiff_core::review::{
-    ActorVerdict, CommentState, DescriptionState, ReviewState, SyncedState, fold, threads,
+    ActorVerdict, CommentState, DescriptionState, ReviewState, SyncedState, fold, open_threads,
+    resolved_in_thread, threads,
 };
 use wiff_core::{BaseRuleset, Error, ScmType, SidebandHash};
 use wiff_diff::{FileStatus, LineNo, Side};
@@ -1087,6 +1088,63 @@ fn replies_flatten_under_the_root_ordered_by_log_position() {
         })
         .collect();
     wince::assert_eq!(grouped, vec![(comment_a(), vec![comment_c(), comment_b()])]);
+}
+
+#[test]
+fn resolving_a_reply_ticks_off_a_point_while_resolving_the_root_closes_the_thread() {
+    // Root A has replies C and B. Ticking off B as a point raised in the thread
+    // leaves the thread open; resolving A closes it, B and C with it; reopening
+    // A brings back each reply's own state, so B stays ticked off and C opens.
+    let mut records = vec![
+        rec(0, RecordBody::Session(header())),
+        rec(1, RecordBody::DiffVersion(version(0, "src/main.rs"))),
+        rec(
+            2,
+            create_event(
+                comment_a(),
+                human("wez"),
+                CommentTarget::Review,
+                0,
+                None,
+                "root",
+            ),
+        ),
+        rec(
+            3,
+            reply_event(comment_c(), comment_a(), human("dev"), "answer"),
+        ),
+        rec(
+            4,
+            reply_event(comment_b(), comment_a(), human("wez"), "one more point"),
+        ),
+    ];
+    let mut states = Vec::new();
+    let mut step = |records: &[Record], label: &str| {
+        let state = fold(records).unwrap();
+        let mut resolved: Vec<Ulid> = resolved_in_thread(&state.comments).into_iter().collect();
+        resolved.sort();
+        states.push((label.to_string(), resolved, open_threads(&state.comments)));
+    };
+    step(&records, "nothing resolved");
+    records.push(rec(5, resolve_event(comment_b(), human("dev"), true)));
+    step(&records, "point B ticked off");
+    records.push(rec(6, resolve_event(comment_a(), human("wez"), true)));
+    step(&records, "root A resolved");
+    records.push(rec(7, resolve_event(comment_a(), human("wez"), false)));
+    step(&records, "root A reopened");
+    wince::assert_eq!(
+        states,
+        vec![
+            ("nothing resolved".to_string(), vec![], 1),
+            ("point B ticked off".to_string(), vec![comment_b()], 1),
+            (
+                "root A resolved".to_string(),
+                vec![comment_a(), comment_b(), comment_c()],
+                0
+            ),
+            ("root A reopened".to_string(), vec![comment_b()], 1),
+        ]
+    );
 }
 
 #[test]

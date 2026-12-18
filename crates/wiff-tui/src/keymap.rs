@@ -190,6 +190,8 @@ fn default_bindings() -> BTreeMap<Action, Vec<Chord>> {
         (Action::PrevHunk, vec![chord("[")]),
         (Action::NextComment, vec![chord("}")]),
         (Action::PrevComment, vec![chord("{")]),
+        (Action::NextOpenComment, vec![chord(")")]),
+        (Action::PrevOpenComment, vec![chord("(")]),
         (Action::ToggleFold, vec![chord("enter")]),
         (Action::ToggleComment, vec![chord("tab")]),
         (Action::ToggleWrap, vec![chord("w")]),

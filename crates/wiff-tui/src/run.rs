@@ -680,6 +680,13 @@ where
                 Key::Char(ch) if app.picker_filtering() && !press.ctrl && !press.alt => {
                     app.picker_push_query(ch)
                 }
+                // A list's toggle key, such as `o` for open comments only,
+                // narrows it in navigation mode, where it is not query text.
+                Key::Char(ch)
+                    if app.picker_toggle_key() == Some(ch) && !press.ctrl && !press.alt =>
+                {
+                    app.picker_flip_toggle()
+                }
                 _ => {
                     if let Some(action) = input.press(press) {
                         app.picker_nav(action);

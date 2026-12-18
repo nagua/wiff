@@ -11,7 +11,8 @@ use wiff_core::review::{CommentState, ReviewState};
 use super::visible_threads;
 
 /// Render `state`'s comments as a compact, number-first list. A thread renders
-/// as its root followed by its replies, each reply indented a level. A withdrawn
+/// as its root followed by its replies, each reply indented a level. A reply
+/// reads as resolved once it or its thread's root is. A withdrawn
 /// reply drops out; a withdrawn root shows as a tombstone while it still has a
 /// live reply, and disappears once its whole thread is withdrawn.
 pub(super) fn render(state: &ReviewState) -> String {
@@ -21,22 +22,22 @@ pub(super) fn render(state: &ReviewState) -> String {
     }
     let mut out = String::new();
     for thread in threads {
-        entry(&mut out, thread.root, 0);
+        entry(&mut out, thread.root, 0, thread.root.resolved);
         for reply in thread.replies {
-            entry(&mut out, reply, 1);
+            entry(&mut out, reply, 1, reply.resolved || thread.root.resolved);
         }
     }
     out
 }
 
 /// Append one comment as a number-first entry indented `depth` levels, its body
-/// beneath it.
-fn entry(out: &mut String, comment: &CommentState, depth: usize) {
+/// beneath it, reading as `resolved` or open.
+fn entry(out: &mut String, comment: &CommentState, depth: usize, resolved: bool) {
     let indent = "  ".repeat(depth);
     out.push_str(&format!(
         "{indent}{}  {}  {}  {} ({})",
         comment.handle(),
-        status(comment),
+        status(comment, resolved),
         location(&comment.target),
         comment.author.name,
         comment.author.kind.as_str(),
@@ -54,13 +55,13 @@ fn entry(out: &mut String, comment: &CommentState, depth: usize) {
     }
 }
 
-/// The comment's status: withdrawn, or resolved or open plus its re-anchor
+/// The comment's status: withdrawn, or `resolved` or open plus its re-anchor
 /// confidence when it is not exact.
-fn status(comment: &CommentState) -> String {
+fn status(comment: &CommentState, resolved: bool) -> String {
     if comment.deleted {
         return "withdrawn".to_string();
     }
-    let mut parts = vec![if comment.resolved { "resolved" } else { "open" }];
+    let mut parts = vec![if resolved { "resolved" } else { "open" }];
     if let Some(flag) = comment.confidence.and_then(|c| c.flag()) {
         parts.push(flag);
     }
@@ -105,6 +106,37 @@ mod tests {
             "#1  open  main.rs line 2 (after)  wez (human)\n",
             "  why 3?\n",
             "  #6  open  reply  opus (agent)\n",
+            "    3 is the loop bound\n",
+            "#2  resolved  main.rs (whole file)  assistant (agent)\n",
+            "  needs tests\n",
+            "#3  open,approve  review  wez (human)\n",
+            "  overall solid\n",
+            "#4  open,shifted,request_changes  other.rs lines 5-6 (after)  dev (human)  changed by opus (agent)\n",
+            "  moved code\n",
+            "#5  withdrawn  main.rs line 9 (after)  wez (human)\n",
+            "  never mind\n",
+            "  #7  open  reply  dev (human)\n",
+            "    still relevant though\n",
+        );
+    }
+
+    #[test]
+    fn a_reply_reads_resolved_once_its_root_closes_the_thread() {
+        // Resolving root #1 closes its thread, so its reply #6, never resolved
+        // itself, reads resolved with it.
+        let mut state = state();
+        let root = state
+            .comments
+            .iter_mut()
+            .find(|comment| comment.number.map(|n| n.0) == Some(1))
+            .unwrap();
+        root.resolved = true;
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&state),
+            "#1  resolved  main.rs line 2 (after)  wez (human)\n",
+            "  why 3?\n",
+            "  #6  resolved  reply  opus (agent)\n",
             "    3 is the loop bound\n",
             "#2  resolved  main.rs (whole file)  assistant (agent)\n",
             "  needs tests\n",

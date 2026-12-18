@@ -208,6 +208,10 @@ declare_actions! {
         NextComment,
         /// Previous comment
         PrevComment,
+        /// Next open comment
+        NextOpenComment,
+        /// Previous open comment
+        PrevOpenComment,
     },
     "View" => {
         /// Expand or collapse the fold
@@ -393,6 +397,8 @@ mod tests {
             "  prev_hunk = Previous hunk\n",
             "  next_comment = Next comment\n",
             "  prev_comment = Previous comment\n",
+            "  next_open_comment = Next open comment\n",
+            "  prev_open_comment = Previous open comment\n",
             "View\n",
             "  toggle_fold = Expand or collapse the fold\n",
             "  toggle_comment = Expand or collapse the comment\n",

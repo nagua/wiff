@@ -7,7 +7,7 @@
 //! resolve, delete, re-anchor). This is the shared read path behind
 //! `wiff render` and comment listing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Serialize;
@@ -157,6 +157,36 @@ pub fn threads(comments: &[CommentState]) -> Vec<Thread<'_>> {
         thread.replies.sort_by_key(|comment| comment.created_seq);
     }
     threads
+}
+
+/// The ids of the `comments` that count as resolved. A thread is resolved by
+/// its root: resolving the root closes the whole thread, so every reply under a
+/// resolved root counts as resolved whatever its own state. While the root is
+/// open, each reply counts by its own state, so points raised within a thread
+/// can be ticked off one by one. Reopening the root brings each reply's own
+/// state back. A reply whose thread cannot be found counts by its own state.
+pub fn resolved_in_thread(comments: &[CommentState]) -> HashSet<Ulid> {
+    let mut resolved: HashSet<Ulid> = comments
+        .iter()
+        .filter(|comment| comment.resolved)
+        .map(|comment| comment.id)
+        .collect();
+    for thread in threads(comments) {
+        if thread.root.resolved {
+            resolved.extend(thread.replies.iter().map(|reply| reply.id));
+        }
+    }
+    resolved
+}
+
+/// How many threads among `comments` are still open: roots neither resolved nor
+/// withdrawn. A thread with open points inside it is still one open thread; a
+/// reply is never a thread of its own.
+pub fn open_threads(comments: &[CommentState]) -> usize {
+    comments
+        .iter()
+        .filter(|comment| comment.reply_to().is_none() && !comment.resolved && !comment.deleted)
+        .count()
 }
 
 /// Walk `comment`'s `reply_to` chain up to the root of its thread. The walk is

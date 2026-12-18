@@ -4,7 +4,7 @@ use anyhow::Context;
 use clap::{Args, Subcommand};
 use time::OffsetDateTime;
 use wiff_core::record::{ForgeUrl, RevisionId, ScmSource, SourceKind, TipRule};
-use wiff_core::review::ReviewState;
+use wiff_core::review::{ReviewState, open_threads};
 use wiff_core::session::{
     active_session, data_dir, id_from_path, list_projects, list_sessions, remove_session,
     resolve_session_id, session_file,
@@ -214,9 +214,8 @@ fn session_rows(
                     .with_context(|| format!("reading the mtime of {}", path.display()));
             }
         };
-        let live = state.comments.iter().filter(|c| !c.deleted);
-        let comments = live.clone().count();
-        let open = live.filter(|c| !c.resolved).count();
+        let comments = state.comments.iter().filter(|c| !c.deleted).count();
+        let open = open_threads(&state.comments);
         let base_revision = state.latest_version().and_then(|v| v.base_revision.clone());
         let head_revision = state.latest_version().and_then(|v| v.head_revision.clone());
         let files = state.latest_version().map(|v| v.files.len()).unwrap_or(0);

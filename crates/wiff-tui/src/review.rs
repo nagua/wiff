@@ -17,7 +17,7 @@ use wiff_core::draft::{DraftBuffer, EffectiveComment, draft_create};
 use wiff_core::record::{
     Author, CommentTarget, CommitSummary, Description, Disposition, RecordBody, Seq, VersionNumber,
 };
-use wiff_core::review::{CommentState, DescriptionState};
+use wiff_core::review::{CommentState, DescriptionState, open_threads};
 use wiff_diff::{Diff, LiveHighlighter, Side};
 
 use crate::highlight::BackgroundHighlighter;
@@ -594,15 +594,18 @@ impl Review {
         self.drafts.apply(&self.committed)
     }
 
-    /// How many effective comments are still open: neither resolved nor
-    /// withdrawn, with pending drafts applied so the tally follows the
-    /// reviewer's uncommitted edits.
+    /// How many threads are still open: roots neither resolved nor withdrawn,
+    /// with pending drafts applied so the tally follows the reviewer's
+    /// uncommitted edits. A reply is part of its thread, never a thread of its
+    /// own.
     pub fn open_comments(&self) -> usize {
-        self.drafts
+        let comments: Vec<CommentState> = self
+            .drafts
             .apply(&self.committed)
             .into_iter()
-            .filter(|entry| !entry.comment.resolved && !entry.comment.deleted)
-            .count()
+            .map(|entry| entry.comment)
+            .collect();
+        open_threads(&comments)
     }
 
     /// Returns the section matchers, recognising enclosing-definition and

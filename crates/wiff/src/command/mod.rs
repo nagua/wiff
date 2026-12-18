@@ -64,7 +64,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Mirror a pull request into a session and publish the review back.
     Forge(ForgeArgs),
-    /// Serve MCP on stdio, pushing an event when a review's comments change.
+    /// Serve MCP on stdio: review tools, a review skill, and an event when
+    /// comments change.
     Mcp(McpArgs),
     /// Write the agent skill file and print its path.
     SkillPath,

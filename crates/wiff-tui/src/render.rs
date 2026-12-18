@@ -1793,6 +1793,13 @@ impl DiffView {
                     ..placement
                 },
             );
+            // Resolving the root closes the whole thread, so its replies start
+            // collapsed with it whatever their own state.
+            if placed.comment.resolved
+                && let Some(region) = doc.comments.last_mut()
+            {
+                region.collapsed_default = true;
+            }
         }
     }
 

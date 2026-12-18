@@ -157,7 +157,9 @@ wiff comment rm --agent 3
 ```
 
 - `wiff comment resolve <comment>` marks a comment resolved; `--reopen` undoes
-  that. Name the comment by its number or ULID, as everywhere.
+  that. Name the comment by its number or ULID, as everywhere. Resolving a
+  thread's first comment closes the whole thread; resolving a reply ticks off
+  only that reply, for a further point raised within the thread.
 - `wiff comment verdict <comment> approve|request_changes|none` sets or clears
   the verdict on your own comment. Only its author may. `wiff render` reports
   each actor's current verdict, reduced from their comments, under a
